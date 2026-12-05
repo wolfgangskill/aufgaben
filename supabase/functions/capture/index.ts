@@ -6,6 +6,7 @@
 //   POST {title, area}     -> legt eine Aufgabe an (area = Name der Area)
 //   POST {title, area_id}  -> wie oben, aber mit der id der Area
 //   POST {note, area}      -> legt eine Notiz an (nur Text, max. 20000 Zeichen)
+//   POST {kind, text, area} -> kind = "Aufgabe" oder "Notiz" (Groß/Klein egal), text = der Inhalt
 //   Jede Antwort enthält "message" (kurzer Text zum Anzeigen, z. B. in einer Mitteilung des Kurzbefehls).
 //
 // Schutz: Jede Anfrage braucht den Header "x-capture-token" mit dem
@@ -90,9 +91,14 @@ Deno.serve(async (req) => {
       return json({ error: "Ungültiges JSON" }, 400);
     }
 
-    const isNote = body.note !== undefined;
-    const title = String(body.title ?? "").trim();
-    const noteText = String(body.note ?? "").trim();
+    const kind = String(body.kind ?? "").trim().toLowerCase();
+    if (!["", "aufgabe", "task", "notiz", "note"].includes(kind)) {
+      return json({ error: "kind muss Aufgabe oder Notiz sein" }, 400);
+    }
+    const isNote = body.note !== undefined || kind === "notiz" || kind === "note";
+    const given = String(body.text ?? "").trim();
+    const title = String(body.title ?? given).trim();
+    const noteText = String(body.note ?? given).trim();
     if (isNote) {
       if (!noteText || noteText.length > 20000) {
         return json({ error: "note fehlt oder ist zu lang (max. 20000 Zeichen)" }, 400);
