@@ -12,13 +12,14 @@ const TASK_COLS = "id, area_id, title, status, due_date, priority, completed_at,
 const NOTE_COLS = "id, area_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
-const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id)";
+const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id), attachments(id, file_name, mime_type, size_bytes, storage_path)";
 // Aus der Antwort der Datenbank wird ein Eintrag mit einfacher Liste tag_ids.
 const normTask = ({ task_tags, note_tasks, ...r }) => ({
   ...r, tag_ids: (task_tags ?? []).map((x) => x.tag_id), note_ids: (note_tasks ?? []).map((x) => x.note_id),
 });
-const normNote = ({ note_tags, note_tasks, ...r }) => ({
+const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
   ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id), task_ids: (note_tasks ?? []).map((x) => x.task_id),
+  files: attachments ?? [],
 });
 
 const PRIORITIES = [
@@ -653,6 +654,149 @@ function openLinkPicker({ kind, exclude, onPick }) {
   refresh();
 }
 
+// ---------- Anhänge und Bilder (privater Speicher bei Supabase) ----------
+const ATT_BUCKET = "attachments";
+const ATT_MAX = 20 * 1024 * 1024; // 20 MB, dieselbe Grenze wie im Speicher
+const ATT_ACCEPT = "image/*,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.mp3,.m4a,.wav,.aac";
+const EXT_TYPES = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  mp3: "audio/mpeg", m4a: "audio/x-m4a", wav: "audio/wav", aac: "audio/aac",
+};
+const ATT_TYPES = new Set([...Object.values(EXT_TYPES), "audio/mp4", "audio/x-wav"]);
+const signedUrls = new Map(); // Pfad -> { url, exp }; Links zu privaten Dateien gelten eine Stunde
+
+const fmtSize = (b) => (b < 1024 ? b + " B" : b < 1048576 ? Math.round(b / 1024) + " KB" : (b / 1048576).toFixed(1).replace(".", ",") + " MB");
+const typeOf = (file) => file.type || EXT_TYPES[(file.name.split(".").pop() || "").toLowerCase()] || "";
+// Dateiname für den Speicher: nur einfache Zeichen
+const safeName = (name) => name.normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+/, "").slice(-100) || "datei";
+
+// Große Fotos werden vor dem Hochladen verkleinert (längste Seite 1600 Pixel, JPEG). Alles andere bleibt unverändert.
+async function prepareFile(file) {
+  const type = typeOf(file);
+  // Der Dateityp muss an der Datei selbst stehen, sonst sendet der Browser "octet-stream" (z. B. bei .md ohne Typangabe).
+  const keep = { blob: file.type === type ? file : new Blob([file], { type }), name: file.name, type };
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(type)) return keep;
+  const heic = /heic|heif/.test(type);
+  try {
+    const bmp = await createImageBitmap(file);
+    const longest = Math.max(bmp.width, bmp.height);
+    if (longest <= 1600 && file.size <= 1.5 * 1024 * 1024 && !heic) { bmp.close?.(); return keep; }
+    const scale = Math.min(1, 1600 / longest);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; // Transparenz wird zu Weiß, JPEG kennt keine
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close?.();
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+    if (!blob || (blob.size >= file.size && !heic && scale === 1)) return keep;
+    return { blob, name: file.name.replace(/\.[^.]+$/, "") + ".jpg", type: "image/jpeg" };
+  } catch {
+    return keep; // Bild nicht lesbar: Original hochladen
+  }
+}
+
+async function uploadAttachment(noteId, file) {
+  if (!ATT_TYPES.has(typeOf(file))) throw new Error(`„${file.name}“: Dateityp nicht erlaubt.`);
+  const prep = await prepareFile(file);
+  if (prep.blob.size > ATT_MAX) throw new Error(`„${file.name}“ ist größer als 20 MB.`);
+  const { data: s } = await sb.auth.getSession();
+  const id = crypto.randomUUID();
+  const path = `${s.session.user.id}/${noteId}/${id}-${safeName(prep.name)}`;
+  const up = await sb.storage.from(ATT_BUCKET).upload(path, prep.blob, { contentType: prep.type, upsert: false });
+  if (up.error) throw up.error;
+  const { data, error } = await sb.from("attachments")
+    .insert({ id, note_id: noteId, file_name: prep.name, mime_type: prep.type, size_bytes: prep.blob.size, storage_path: path })
+    .select("id, file_name, mime_type, size_bytes, storage_path").single();
+  if (error) { await sb.storage.from(ATT_BUCKET).remove([path]); throw error; } // keine Datei ohne Eintrag zurücklassen
+  const n = noteById(noteId);
+  if (n) n.files = [...(n.files ?? []), data];
+  render();
+  return data;
+}
+
+async function removeAttachment(noteId, f) {
+  const { error } = await sb.from("attachments").delete().eq("id", f.id);
+  if (error) throw error;
+  const n = noteById(noteId);
+  if (n) n.files = (n.files ?? []).filter((x) => x.id !== f.id);
+  signedUrls.delete(f.storage_path);
+  render();
+  const r = await sb.storage.from(ATT_BUCKET).remove([f.storage_path]);
+  if (r.error) toast("Anhang entfernt, die Datei im Speicher aber nicht: " + r.error.message, true);
+}
+
+// Holt zeitlich begrenzte Links für private Dateien. Gibt true zurück, wenn neue Links dazugekommen sind.
+async function ensureUrls(paths) {
+  const now = Date.now();
+  const need = paths.filter((p) => !((signedUrls.get(p)?.exp ?? 0) > now + 300000));
+  if (!need.length) return false;
+  const { data, error } = await sb.storage.from(ATT_BUCKET).createSignedUrls(need, 3600);
+  if (error || !data) return false;
+  for (const r of data) if (r.signedUrl) signedUrls.set(r.path, { url: r.signedUrl, exp: now + 3600000 });
+  return true;
+}
+
+// Abschnitt "Anhänge" im Notizdialog: Vorschaubilder, Dateiliste, Hinzufügen per Knopf oder Ziehen.
+function attachmentSection(noteId) {
+  const box = h("div", { class: "attach" });
+  let busy = false;
+  const input = h("input", {
+    type: "file", multiple: true, accept: ATT_ACCEPT, hidden: true,
+    onChange: (e) => { const files = [...e.target.files]; e.target.value = ""; addFiles(files); },
+  });
+
+  async function addFiles(files) {
+    if (!files.length || busy) return;
+    busy = true; paint();
+    for (const f of files) {
+      try { await uploadAttachment(noteId, f); } catch (e) { toast("Nicht hochgeladen: " + e.message, true); }
+    }
+    busy = false; paint();
+  }
+
+  function paint() {
+    const files = noteById(noteId)?.files ?? [];
+    const urlOf = (f) => signedUrls.get(f.storage_path)?.url;
+    const del = (f) => confirmButton("×", "Sicher?", () => removeAttachment(noteId, f).catch((e) => toast("Nicht gelöscht: " + e.message, true)), "small");
+    const images = files.filter((f) => f.mime_type.startsWith("image/"));
+    const others = files.filter((f) => !f.mime_type.startsWith("image/"));
+    box.replaceChildren(...[
+      h("span", { class: "label" }, "Anhänge"),
+      images.length ? h("div", { class: "thumbs" }, ...images.map((f) => h("div", { class: "thumb" },
+        urlOf(f)
+          ? h("a", { href: urlOf(f), target: "_blank", rel: "noopener noreferrer", title: f.file_name + " (" + fmtSize(f.size_bytes) + ")" },
+            h("img", { src: urlOf(f), alt: f.file_name, loading: "lazy" }))
+          : h("div", { class: "thumb-ph" }),
+        del(f)))) : null,
+      ...others.map((f) => h("div", { class: "file-row" },
+        h("span", { class: "file-ico", "aria-hidden": "true" }, "📎"),
+        urlOf(f) ? h("a", { class: "file-name", href: urlOf(f), target: "_blank", rel: "noopener noreferrer" }, f.file_name) : h("span", { class: "file-name" }, f.file_name),
+        h("span", { class: "hint" }, fmtSize(f.size_bytes)),
+        del(f))),
+      h("div", { class: "attach-actions" },
+        h("button", { type: "button", class: "btn small", disabled: busy, onClick: () => input.click() }, busy ? "Lädt hoch …" : "+ Datei hinzufügen"),
+        h("span", { class: "hint" }, "Fotos werden verkleinert · höchstens 20 MB je Datei · auch per Ziehen")),
+      input,
+    ].filter(Boolean));
+    ensureUrls(files.map((f) => f.storage_path)).then((changed) => { if (changed) paint(); });
+  }
+
+  box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("drag"); });
+  box.addEventListener("dragleave", () => box.classList.remove("drag"));
+  box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("drag"); addFiles([...e.dataTransfer.files]); });
+
+  linkPainters.add(paint);
+  paint();
+  return { el: box, paint, dispose: () => linkPainters.delete(paint) };
+}
+
 // ---------- Dialog: Aufgabe bearbeiten ----------
 function openEditDialog(task) {
   const dlg = h("dialog");
@@ -865,7 +1009,9 @@ function compareNotes(a, b) {
 }
 
 function applyNote(row) {
-  if (row.task_ids === undefined) row.task_ids = notes.find((n) => n.id === row.id)?.task_ids ?? [];
+  const old = notes.find((n) => n.id === row.id);
+  if (row.task_ids === undefined) row.task_ids = old?.task_ids ?? [];
+  if (row.files === undefined) row.files = old?.files ?? [];
   notes = notes.filter((n) => n.id !== row.id);
   notes.push(row);
   notes.sort(compareNotes);
@@ -919,6 +1065,7 @@ async function createNote(values, tagSel) {
   }
   applyNote({ ...data, tag_ids: ids });
   render();
+  return data; // damit Anhänge nach dem Speichern an die neue Notiz gehängt werden können
 }
 
 async function updateNote(id, patch, tagSel) {
@@ -941,11 +1088,18 @@ async function updateNote(id, patch, tagSel) {
 }
 
 async function deleteNote(id) {
-  const { error } = await sb.from("notes").delete().eq("id", id);
+  const paths = (notes.find((n) => n.id === id)?.files ?? []).map((f) => f.storage_path);
+  const { error } = await sb.from("notes").delete().eq("id", id); // Anhang-Zeilen verschwinden mit der Notiz
   if (error) throw error;
   notes = notes.filter((n) => n.id !== id);
   for (const t of [...openTasks, ...doneTasks, ...extraTasks.values()]) t.note_ids = (t.note_ids ?? []).filter((x) => x !== id);
   render();
+  // Die Dateien selbst liegen im Speicher und müssen dort extra gelöscht werden.
+  if (paths.length) {
+    paths.forEach((p) => signedUrls.delete(p));
+    const r = await sb.storage.from(ATT_BUCKET).remove(paths);
+    if (r.error) toast("Notiz gelöscht, die Dateien im Speicher aber nicht: " + r.error.message, true);
+  }
 }
 
 // Liste: erste Zeile = Überschrift, Rest = Auszug. Markdown-Zeichen werden dafür entfernt.
@@ -1157,6 +1311,7 @@ function noteRow(note) {
   const pinned = !!note.pinned_at;
   const tagNodes = (note.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
   if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
+  if ((note.files ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
 
   return h("li", { class: "row note-row" + (pinned ? " pinned" : "") },
     h("button", {
@@ -1231,11 +1386,13 @@ function openNoteDialog(note) {
     open: (taskId) => { const t = taskById(taskId); if (t) openEditDialog(t); },
   });
   dlg.addEventListener("close", links.dispose);
+  const att = attachmentSection(note.id);
+  dlg.addEventListener("close", att.dispose);
   // Verknüpfte Aufgaben, die nicht geladen sind (z. B. sehr alte erledigte), nachladen und dann neu zeichnen.
   ensureTasks(noteById(note.id)?.task_ids ?? []).then(() => links.paint());
 
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"), pinBtn), seg, fields.el, links.el,
+    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"), pinBtn), seg, fields.el, links.el, att.el,
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
@@ -1251,16 +1408,43 @@ function buildNotesPage() {
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Notiz speichern");
   let fields = noteFields({}, { onChange: updateSave, onSubmit: saveNew });
 
+  // Dateien, die erst nach dem Speichern der Notiz hochgeladen werden (die Notiz braucht dafür eine Nummer)
+  const pending = [];
+  const pendingBox = h("div", { class: "attach" });
+  const pickInput = h("input", {
+    type: "file", multiple: true, accept: ATT_ACCEPT, hidden: true,
+    onChange: (e) => { pending.push(...e.target.files); e.target.value = ""; paintPending(); },
+  });
+  function paintPending() {
+    pendingBox.replaceChildren(...[
+      h("span", { class: "label" }, "Anhänge"),
+      ...pending.map((f, i) => h("div", { class: "file-row" },
+        h("span", { class: "file-ico", "aria-hidden": "true" }, "📎"),
+        h("span", { class: "file-name" }, f.name), h("span", { class: "hint" }, fmtSize(f.size)),
+        h("button", { type: "button", class: "btn small", "aria-label": "Entfernen", onClick: () => { pending.splice(i, 1); paintPending(); } }, "×"))),
+      h("div", { class: "attach-actions" },
+        h("button", { type: "button", class: "btn small", onClick: () => pickInput.click() }, "+ Datei hinzufügen"),
+        h("span", { class: "hint" }, "Wird mit der Notiz gespeichert")),
+      pickInput,
+    ]);
+  }
+  paintPending();
+
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
   async function saveNew() {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      await createNote(fields.values(), fields.tagSel());
+      const note = await createNote(fields.values(), fields.tagSel());
       fields = noteFields({}, { onChange: updateSave, onSubmit: saveNew });
       holder.replaceChildren(fields.el);
       fields.textarea.focus();
       toast("Gespeichert");
+      const files = pending.splice(0);
+      paintPending();
+      for (const f of files) {
+        try { await uploadAttachment(note.id, f); } catch (e) { toast("Notiz gespeichert, aber „" + f.name + "“ nicht: " + e.message, true); }
+      }
     } catch (e) {
       toast("Nicht gespeichert: " + e.message, true);
     }
@@ -1268,7 +1452,7 @@ function buildNotesPage() {
   }
 
   holder.append(fields.el);
-  form.append(holder, h("div", { class: "actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"), saveBtn));
+  form.append(holder, pendingBox, h("div", { class: "actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"), saveBtn));
 
   const filters = h("nav", { class: "filters", "aria-label": "Notizen nach Area" });
   const list = h("ul", { class: "list t-notes" });

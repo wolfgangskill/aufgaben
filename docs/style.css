@@ -317,6 +317,19 @@ dialog::backdrop { background: rgba(15, 15, 15, .55); }
 .link-open .hint { display: block; }
 .links > .btn { margin-top: 4px; }
 
+/* ---------- Anhänge ---------- */
+.attach { margin-top: 4px; border-radius: 8px; }
+.attach.drag { outline: 2px dashed var(--primary); outline-offset: 4px; background: var(--hover); }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin: 0 0 8px; }
+.thumb { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--field); }
+.thumb a, .thumb img, .thumb-ph { display: block; width: 100%; height: 100%; }
+.thumb img { object-fit: cover; }
+.thumb .btn { position: absolute; top: 4px; right: 4px; min-height: 26px; padding: 0 8px; background: var(--surface); }
+.file-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--accent); }
+span.file-name { color: var(--text); }
+.attach-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
+
 /* ---------- Anmeldung ---------- */
 .wrap { max-width: 720px; margin: 0 auto; padding: 0 16px 96px; }
 .login { max-width: 380px; margin: 14vh auto 0; padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
