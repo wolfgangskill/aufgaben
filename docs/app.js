@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "25";
+const APP_VERSION = "26";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1584,11 +1584,12 @@ function openNoteDialog(note) {
 
 // Seite "Notizen": Formular, Filter nach Area, Liste
 // Neue Notiz: ein Fenster mit allen Feldern; Dateien werden mit der Notiz gespeichert (sie braucht dafür eine Nummer).
-function openNewNoteDialog() {
+// preset: {area_id, resource_id}; ohne Angabe gilt die Area, die im Reiter "Notizen" gerade gewählt ist.
+function openNewNoteDialog(preset = { area_id: noteView.areaId, resource_id: null }) {
   if (!areas.length && !(FEATURES.resources && resources.length)) { openAreasDialog(); return; }
   const dlg = h("dialog");
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Notiz speichern");
-  const fields = noteFields({ area_id: noteView.areaId, resource_id: noteView.resourceId }, { onChange: updateSave, onSubmit: save, rows: 6 });
+  const fields = noteFields(preset, { onChange: updateSave, onSubmit: save, rows: 6 });
 
   const pending = [];
   const pendingBox = h("div", { class: "attach" });
@@ -2116,6 +2117,7 @@ function renderResources() {
     h("div", { class: "hero-top" },
       h("button", { type: "button", class: "btn small", onClick: () => { resourcePageId = null; renderResources(); } }, "← Alle Ressourcen"),
       h("div", { class: "right" },
+        res.archived_at ? null : h("button", { type: "button", class: "btn small", onClick: () => openNewNoteDialog({ area_id: null, resource_id: res.id }) }, "+ Neue Notiz"),
         h("button", { type: "button", class: "btn small", onClick: () => openResourceDialog(res) }, "Bearbeiten"))),
     h("h2", { class: "hero-name" }, h("span", { class: "dot" }), "◆ " + res.name + (res.archived_at ? " (archiviert)" : "")),
     res.description ? h("p", { class: "hero-desc" }, res.description) : null,
