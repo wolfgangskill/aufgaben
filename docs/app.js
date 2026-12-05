@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "18";
+const APP_VERSION = "19";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -125,7 +125,7 @@ function dueLabel(str) {
 let areas = [];
 let openTasks = [];
 let doneTasks = [];
-let view = { type: "open", areaId: null }; // open | today | done | area
+let view = { type: "open", areaId: null }; // open | today | done | area | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
 let ui = {};          // Verweise auf Bereiche der Oberfläche
 let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
@@ -133,7 +133,7 @@ let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
 // Notizen
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
-let page = "tasks";               // tasks | notes | projects | areas | resources
+let page = "dash";                // dash | tasks | notes | projects | areas | resources (die App startet immer mit der Übersicht)
 let noteView = { areaId: null };  // null = alle Areas
 
 // Projekte
@@ -167,7 +167,6 @@ let searchPending = false;
 let searchSeq = 0;
 let searchTimer;
 const isSearching = () => searchQuery.length >= 2;
-try { const p = localStorage.getItem("page"); if (p === "notes" || p === "areas" || (p === "projects" && FEATURES.projects) || (p === "resources" && FEATURES.resources)) page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
 // Jede Area hat eine feste Farbe aus einer Palette von 10. Die Reihenfolge richtet sich nach dem Anlegen der Area,
@@ -191,9 +190,19 @@ function compareOpen(a, b) {
   return a.created_at < b.created_at ? 1 : -1;
 }
 
+// Fälligkeits-Gruppen für Übersicht und Listenansicht
+const BUCKETS = [["overdue", "Überfällig"], ["today", "Heute"], ["week", "Diese Woche"], ["later", "Später"], ["none", "Ohne Datum"]];
+function dueBucket(t, today = iso(startOfToday())) {
+  if (!t.due_date) return "none";
+  if (t.due_date < today) return "overdue";
+  if (t.due_date === today) return "today";
+  return t.due_date <= iso(endOfWeek()) ? "week" : "later";
+}
+
 function visibleTasks() {
   const today = iso(startOfToday());
   switch (view.type) {
+    case "bucket": return openTasks.filter((t) => dueBucket(t, today) === view.bucket).sort(compareOpen);
     case "done": return [...doneTasks];
     case "today": return openTasks.filter((t) => t.due_date && t.due_date <= today).sort(compareOpen);
     case "area": return openTasks.filter((t) => t.area_id === view.areaId).sort(compareOpen);
@@ -565,6 +574,7 @@ function confirmButton(label, armedLabel, action, extraClass = "") {
 function render() {
   if (!appMounted) return;
   renderTabs();
+  renderDash();
   renderTasks();
   renderNotes();
   renderProjects();
@@ -581,6 +591,7 @@ function renderTasks() {
   const chips = [
     { key: "open", label: "Offen", count: openTasks.length, active: view.type === "open", go: { type: "open" } },
     { key: "today", label: "Heute", count: openCount((t) => t.due_date && t.due_date <= today), active: view.type === "today", go: { type: "today" } },
+    ...(view.type === "bucket" ? [{ key: "bucket", label: BUCKETS.find((b) => b[0] === view.bucket)[1], count: visibleTasks().length, active: true, go: view }] : []),
     ...areas.map((a) => ({
       key: a.id, ac: areaColor(a.id), label: a.name, count: openCount((t) => t.area_id === a.id),
       active: view.type === "area" && view.areaId === a.id, go: { type: "area", areaId: a.id },
@@ -2211,11 +2222,152 @@ function renderSearch() {
   s.list.replaceChildren(...searchResults.map(resultRow));
 }
 
+// ---------- Übersicht (Dashboard) ----------
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, v);
+  for (const kid of kids) if (kid) el.append(kid);
+  return el;
+}
+
+function goTasks(v) {
+  view = v;
+  setPage("tasks");
+  render();
+  window.scrollTo({ top: 0 });
+}
+function goArea(id) {
+  areaPageId = id;
+  setPage("areas");
+  renderAreas();
+  window.scrollTo({ top: 0 });
+}
+
+function dashCard(title, ...kids) {
+  return h("section", { class: "card dash-card" }, h("h2", {}, title), ...kids);
+}
+
+// Ring: offene Aufgaben je Area. Ein Segment antippen zeigt die Aufgaben dieser Area.
+function areaDonut(parts, total) {
+  const R = 46, C = 2 * Math.PI * R;
+  const svg = svgEl("svg", { viewBox: "0 0 120 120", class: "donut", role: "img", "aria-label": `${total} offene Aufgaben nach Area` },
+    svgEl("circle", { cx: 60, cy: 60, r: R, class: "donut-bg" }));
+  let acc = 0;
+  for (const p of parts) {
+    const len = (p.n / total) * C;
+    const seg = svgEl("circle", {
+      cx: 60, cy: 60, r: R, class: "donut-seg" + p.color, transform: "rotate(-90 60 60)",
+      "stroke-dasharray": `${Math.max(len - (parts.length > 1 ? 1.5 : 0), 0.5)} ${C}`, "stroke-dashoffset": String(-acc),
+      tabindex: "0", role: "button", "aria-label": `${p.name}: ${p.n} offen`,
+    }, svgEl("title", {}, `${p.name}: ${p.n}`));
+    seg.addEventListener("click", () => goTasks({ type: "area", areaId: p.id }));
+    seg.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goTasks({ type: "area", areaId: p.id }); } });
+    svg.append(seg);
+    acc += len;
+  }
+  return svg;
+}
+
+function renderDash() {
+  const d = ui.dash;
+  if (!d) return;
+  const today = iso(startOfToday());
+  const hour = new Date().getHours();
+  const greet = hour < 11 ? "Guten Morgen" : hour < 18 ? "Guten Tag" : "Guten Abend";
+  const dateText = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+
+  const count = { overdue: 0, today: 0, week: 0, later: 0, none: 0 };
+  for (const t of openTasks) count[dueBucket(t, today)]++;
+  const total = openTasks.length;
+
+  // Kopf
+  const head = h("div", { class: "dash-head" },
+    h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText)),
+    h("button", { type: "button", class: "btn primary", onClick: () => { goTasks({ type: "open" }); addFields?.input.focus(); } }, "+ Neue Aufgabe"));
+
+  // Kennzahlen
+  const kpi = (label, n, sub, cls, go) => h("button", { type: "button", class: "kpi " + cls, onClick: go },
+    h("span", { class: "kpi-n" }, String(n)), h("span", { class: "kpi-l" }, label), sub ? h("span", { class: "kpi-s" }, sub) : null);
+  const kpis = h("div", { class: "kpis" },
+    kpi("Heute fällig", count.today, count.today ? "" : "Nichts für heute", "bk-today", () => goTasks({ type: "bucket", bucket: "today" })),
+    kpi("Überfällig", count.overdue, count.overdue ? "Hier zuerst ansehen" : "Alles im Plan", "bk-overdue" + (count.overdue ? " alert" : ""), () => goTasks({ type: "bucket", bucket: "overdue" })),
+    kpi("Diese Woche", count.week, "bis Sonntag", "bk-week", () => goTasks({ type: "bucket", bucket: "week" })),
+    kpi("Offen gesamt", total, `${notes.length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
+
+  // Ring und Liste je Area
+  const parts = areas.map((a) => ({ id: a.id, name: a.name, color: areaColor(a.id), n: openTasks.filter((t) => t.area_id === a.id).length }))
+    .filter((p) => p.n > 0).sort((a, b) => b.n - a.n);
+  const donutCard = dashCard("Offene Aufgaben je Area",
+    total ? h("div", { class: "donut-wrap" },
+      h("div", { class: "donut-box" }, areaDonut(parts, total),
+        h("div", { class: "donut-mid" }, h("strong", {}, String(total)), h("span", {}, "offen"))),
+      h("ul", { class: "legend" }, ...parts.map((p) => h("li", {},
+        h("button", { type: "button", class: "legend-row" + p.color, onClick: () => goTasks({ type: "area", areaId: p.id }) },
+          h("span", { class: "dot" }), h("span", { class: "lname" }, p.name), h("span", { class: "lnum" }, String(p.n)))))))
+      : h("p", { class: "hint dash-empty" }, "Keine offenen Aufgaben. 🎉"));
+
+  // Fälligkeit als Balken
+  const dueCard = dashCard("Fälligkeit",
+    total ? h("div", {},
+      h("div", { class: "stack", role: "group", "aria-label": "Fälligkeit der offenen Aufgaben" },
+        ...BUCKETS.filter(([k]) => count[k] > 0).map(([k, label]) => h("button", {
+          type: "button", class: "stack-seg bk-" + k, style: `flex-grow:${count[k]}`, title: `${label}: ${count[k]}`,
+          onClick: () => goTasks({ type: "bucket", bucket: k }),
+        }, String(count[k])))),
+      h("ul", { class: "stack-legend" }, ...BUCKETS.map(([k, label]) => h("li", {},
+        h("button", { type: "button", class: "legend-row bk-" + k, disabled: !count[k], onClick: () => goTasks({ type: "bucket", bucket: k }) },
+          h("span", { class: "dot" }), h("span", { class: "lname" }, label), h("span", { class: "lnum" }, String(count[k])))))))
+      : h("p", { class: "hint dash-empty" }, "Keine offenen Aufgaben."));
+
+  // Erledigt in den letzten 7 Tagen (aus den zuletzt erledigten Aufgaben)
+  const days = Array.from({ length: 7 }, (_, i) => addDays(startOfToday(), i - 6));
+  const doneBy = Object.fromEntries(days.map((x) => [iso(x), 0]));
+  for (const t of doneTasks) { if (t.completed_at) { const k = iso(new Date(t.completed_at)); if (k in doneBy) doneBy[k]++; } }
+  const max = Math.max(1, ...Object.values(doneBy));
+  const sum = Object.values(doneBy).reduce((a, b) => a + b, 0);
+  const doneCard = dashCard("Erledigt in 7 Tagen",
+    h("button", { type: "button", class: "bars", "aria-label": `${sum} Aufgaben in 7 Tagen erledigt, Liste öffnen`, onClick: () => goTasks({ type: "done" }) },
+      ...days.map((x) => { const n = doneBy[iso(x)]; return h("span", { class: "bar-col" + (iso(x) === today ? " today" : "") },
+        h("span", { class: "bar-n" }, n ? String(n) : ""),
+        h("span", { class: "bar-track" }, h("span", { class: "bar-fill", style: `height:${Math.round((n / max) * 100)}%` })),
+        h("span", { class: "bar-l" }, new Intl.DateTimeFormat("de-DE", { weekday: "short" }).format(x).replace(".", ""))); })),
+    h("p", { class: "hint" }, sum ? `${sum} erledigt in den letzten 7 Tagen` : "In den letzten 7 Tagen wurde nichts abgehakt."));
+
+  // Areas als Karten
+  const areaCards = dashCard("Areas",
+    areas.length ? h("div", { class: "dash-areas" }, ...areas.map((a) => {
+      const mine = openTasks.filter((t) => t.area_id === a.id);
+      const late = mine.filter((t) => dueBucket(t, today) === "overdue").length;
+      const nn = notes.filter((x) => x.area_id === a.id).length;
+      return h("button", { type: "button", class: "area-card" + areaColor(a.id), onClick: () => goArea(a.id) },
+        h("span", { class: "ac-name" }, h("span", { class: "dot" }), a.name),
+        h("span", { class: "ac-num" }, String(mine.length), h("small", {}, mine.length === 1 ? " offen" : " offen")),
+        h("span", { class: "ac-sub" }, `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+    })) : h("p", { class: "hint dash-empty" }, "Noch keine Areas."));
+
+  // Listen: jetzt wichtig, neueste Notizen
+  const urgent = openTasks.filter((t) => ["overdue", "today"].includes(dueBucket(t, today)) || t.priority === 2).sort(compareOpen).slice(0, 6);
+  const urgentCard = dashCard("Jetzt wichtig",
+    urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS]), ...urgent.map(taskRow))
+      : h("p", { class: "hint dash-empty" }, "Nichts Dringendes. 🎉"),
+    h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
+  const latest = [...notes].sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
+  const notesCard = dashCard("Neueste Notizen",
+    latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Area", COL_TAGS, "Geändert"]), ...latest.map(noteRow))
+      : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
+    h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →"));
+
+  d.replaceChildren(head, kpis, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)),
+    areaCards, urgentCard, notesCard);
+}
+
 // ---------- Umschalter Aufgaben / Notizen ----------
 function renderTabs() {
   if (!ui.tabs) return;
   // Navigation: auf breiten Bildschirmen eine Liste in der Seitenleiste, auf dem Handy ein Umschalter
   const nav = [
+    ["dash", "▦", "Übersicht", 0],
     ["tasks", "✓", "Aufgaben", openTasks.length],
     ["notes", "✎", "Notizen", notes.length],
     FEATURES.projects && ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
@@ -2229,6 +2381,7 @@ function renderTabs() {
     count ? h("span", { class: "count" }, String(count)) : null)));
   const cur = nav.find((x) => x[0] === page) ?? nav[0];
   ui.title.replaceChildren(h("span", { class: "page-icon", "aria-hidden": "true" }, cur[1]), cur[2]);
+  ui.dashPage.hidden = isSearching() || page !== "dash";
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
   ui.projectsPage.hidden = isSearching() || page !== "projects";
@@ -2275,14 +2428,16 @@ function showApp() {
     list: h("ul", { class: "list t-tasks" }),
     addCard: form,
     updateSave,
-    title: h("h1", {}, "Aufgaben"),
+    title: h("h1", {}, "Übersicht"),
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
+    dash: h("div", { class: "dash" }),
     notes: buildNotesPage(),
     projects: buildProjectsPage(),
     areas: buildAreasPage(),
     resources: buildResourcesPage(),
     search: buildSearch(),
   };
+  ui.dashPage = ui.dash;
   ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
   ui.notesPage = ui.notes.el;
   ui.projectsPage = ui.projects.el;
@@ -2301,7 +2456,7 @@ function showApp() {
       ui.tabs),
     h("main", { class: "main" },
       h("header", { class: "page-head" }, ui.title),
-      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page)));
+      ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page)));
   renderTabs();
 
   updateSave();
