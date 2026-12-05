@@ -5,6 +5,8 @@
 //   GET                    -> Areas als JSON (id + name)
 //   POST {title, area}     -> legt eine Aufgabe an (area = Name der Area)
 //   POST {title, area_id}  -> wie oben, aber mit der id der Area
+//   POST {note, area}      -> legt eine Notiz an (nur Text, max. 20000 Zeichen)
+//   Jede Antwort enthält "message" (kurzer Text zum Anzeigen, z. B. in einer Mitteilung des Kurzbefehls).
 //
 // Schutz: Jede Anfrage braucht den Header "x-capture-token" mit dem
 // geheimen Code (Secret CAPTURE_TOKEN). Der Datenbank-Schlüssel
@@ -29,7 +31,8 @@ const supabase = createClient(
 );
 const CAPTURE_TOKEN = Deno.env.get("CAPTURE_TOKEN") ?? "";
 
-function json(body: unknown, status = 200): Response {
+function json(body: Record<string, unknown>, status = 200): Response {
+  if (body.message === undefined && typeof body.error === "string") body = { ...body, message: "Fehler: " + body.error };
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
@@ -87,8 +90,14 @@ Deno.serve(async (req) => {
       return json({ error: "Ungültiges JSON" }, 400);
     }
 
+    const isNote = body.note !== undefined;
     const title = String(body.title ?? "").trim();
-    if (!title || title.length > 500) {
+    const noteText = String(body.note ?? "").trim();
+    if (isNote) {
+      if (!noteText || noteText.length > 20000) {
+        return json({ error: "note fehlt oder ist zu lang (max. 20000 Zeichen)" }, 400);
+      }
+    } else if (!title || title.length > 500) {
       return json({ error: "title fehlt oder ist zu lang (max. 500 Zeichen)" }, 400);
     }
 
@@ -99,6 +108,16 @@ Deno.serve(async (req) => {
     if (matches.length === 0) return json({ error: "Area nicht gefunden" }, 404);
     if (matches.length > 1) return json({ error: "Area-Name ist nicht eindeutig" }, 409);
 
+    if (isNote) {
+      const { data: note, error: noteError } = await supabase
+        .from("notes")
+        .insert({ user_id: userId, area_id: matches[0].id, body: noteText })
+        .select("id")
+        .single();
+      if (noteError) return json({ error: noteError.message }, 500);
+      return json({ ok: true, note, area: matches[0].name, message: "Notiz gespeichert (" + matches[0].name + ")" }, 201);
+    }
+
     const { data: task, error } = await supabase
       .from("tasks")
       .insert({ user_id: userId, area_id: matches[0].id, title })
@@ -106,7 +125,7 @@ Deno.serve(async (req) => {
       .single();
     if (error) return json({ error: error.message }, 500);
 
-    return json({ ok: true, task, area: matches[0].name }, 201);
+    return json({ ok: true, task, area: matches[0].name, message: "Aufgabe gespeichert (" + matches[0].name + ")" }, 201);
   }
 
   return json({ error: "Methode nicht erlaubt" }, 405);
