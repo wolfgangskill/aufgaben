@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "16";
+const APP_VERSION = "17";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -27,7 +27,8 @@ const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
 
 // Schalter für optionale Bereiche. false = in der Oberfläche ausgeblendet (Daten und Code bleiben erhalten).
 // Zum Wiedereinschalten auf true setzen, APP_VERSION und CACHE in sw.js erhöhen und hochladen.
-const FEATURES = { projects: false, resources: false };
+const FEATURES = { projects: false, resources: false, tags: false };
+const COL_TAGS = FEATURES.tags ? "Tags" : ""; // Spaltenüberschrift; die Spalte zeigt auch 🔗 📎 📝
 
 // Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
 const PROJECT_COLS = "id, area_id, name, goal, due_date, folder, archived_at, created_at, updated_at";
@@ -288,8 +289,7 @@ async function createTask(values, tagSel) {
   if (error) throw error;
   let ids = [];
   try {
-    ids = await resolveTags(tagSel);
-    await syncTags("task", data.id, ids, []);
+    if (tagSel) { ids = await resolveTags(tagSel); await syncTags("task", data.id, ids, []); }
   } catch (e) {
     applyTask({ ...data, tag_ids: [] }); render();
     throw new Error("Aufgabe gespeichert, aber Tags nicht: " + e.message);
@@ -518,7 +518,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
     input,
     details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
     h("div", { class: "fgrid" },
-      group("Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), group("Tags", picker.el)));
+      group("Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
 
   return {
     el, input, repaint: paint,
@@ -527,7 +527,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
       title: input.value.trim(), area_id: s.areaId, project_id: s.projectId, due_date: s.due, priority: s.priority,
       ...(details ? { details: details.value.trim() || null } : {}),
     }),
-    tagSel: () => picker.selection(),
+    tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
   };
 }
 
@@ -602,7 +602,7 @@ function renderTasks() {
       view.type === "done" ? "Noch nichts erledigt." : "Keine offenen Aufgaben. 🎉"));
     return;
   }
-  ui.list.replaceChildren(thead(["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"]), ...tasks.map(taskRow));
+  ui.list.replaceChildren(thead(["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS]), ...tasks.map(taskRow));
 }
 
 // Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
@@ -633,7 +633,7 @@ function thead(cols) {
 // Auf dem Handy stehen die Zellen unter dem Namen, auf breiten Bildschirmen jede in ihrer Spalte.
 function taskRow(task) {
   const overdue = task.status === "open" && task.due_date && task.due_date < iso(startOfToday());
-  const tagNodes = (task.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
+  const tagNodes = (FEATURES.tags ? (task.tag_ids ?? []) : []).map((id) => tagBadge(tagLabel(id)));
   if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
   if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
 
@@ -1170,8 +1170,7 @@ async function createNote(values, tagSel) {
   if (error) throw error;
   let ids = [];
   try {
-    ids = await resolveTags(tagSel);
-    await syncTags("note", data.id, ids, []);
+    if (tagSel) { ids = await resolveTags(tagSel); await syncTags("note", data.id, ids, []); }
   } catch (e) {
     applyNote({ ...data, tag_ids: [] }); render();
     throw new Error("Notiz gespeichert, aber Tags nicht: " + e.message);
@@ -1416,18 +1415,18 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
     el: h("div", { class: "fields" }, toolbar, ta,
       h("div", { class: "fgrid" },
         fgroup("Area (Pflicht)", areaBox), projPick.el, resPick.el,
-        fgroup("Tags", picker.el))),
+        FEATURES.tags ? fgroup("Tags", picker.el) : null)),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!s.areaId,
     values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId, resource_id: s.resourceId }),
-    tagSel: () => picker.selection(),
+    tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
   };
 }
 
 function noteRow(note) {
   const { title, excerpt } = noteTexts(note.body);
   const pinned = !!note.pinned_at;
-  const tagNodes = (note.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
+  const tagNodes = (FEATURES.tags ? (note.tag_ids ?? []) : []).map((id) => tagBadge(tagLabel(id)));
   if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
   if ((note.files ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
 
@@ -1611,7 +1610,7 @@ function renderNotes() {
 
   const shown = notes.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
   n.list.replaceChildren(...(shown.length
-    ? [thead(["", "Name", "Area", "Tags", "Geändert"]), ...shown.map(noteRow)]
+    ? [thead(["", "Name", "Area", COL_TAGS, "Geändert"]), ...shown.map(noteRow)]
     : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
 }
 
@@ -2090,8 +2089,8 @@ function renderAreas() {
   ];
   n.body.replaceChildren(
     ...(FEATURES.projects ? section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area.") : []),
-    ...section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
-    ...section("Notizen", ns.length, "t-notes", ["", "Name", "Area", "Tags", "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area."));
+    ...section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
+    ...section("Notizen", ns.length, "t-notes", ["", "Name", "Area", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area."));
 }
 
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
@@ -2166,7 +2165,7 @@ function resultRow(r) {
   ];
   if (isTask && r.status === "done") meta.push(h("span", { class: "badge" }, "Erledigt"));
   if (isTask && r.status === "open" && r.due_date) meta.push(h("span", { class: "badge" }, dueLabel(r.due_date)));
-  for (const name of r.tags ?? []) meta.push(tagBadge("#" + name));
+  for (const name of FEATURES.tags ? (r.tags ?? []) : []) meta.push(tagBadge("#" + name));
   const snippet = snippetNodes(r.snippet, searchQuery);
   return h("li", { class: "note" },
     h("button", { type: "button", class: "body", onClick: () => openResult(r) },
@@ -2287,7 +2286,7 @@ function showApp() {
       h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben",
         h("span", { class: "version", title: "Version der App" }, "v" + APP_VERSION)),
       h("div", { class: "side-actions" },
-        h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags"),
+        FEATURES.tags ? h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags") : null,
         h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
       ui.search.bar,
       ui.tabs),
