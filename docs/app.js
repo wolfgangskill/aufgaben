@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "14";
+const APP_VERSION = "15";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -24,6 +24,10 @@ const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
   ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id), task_ids: (note_tasks ?? []).map((x) => x.task_id),
   files: attachments ?? [],
 });
+
+// Schalter für optionale Bereiche. false = in der Oberfläche ausgeblendet (Daten und Code bleiben erhalten).
+// Zum Wiedereinschalten auf true setzen, APP_VERSION und CACHE in sw.js erhöhen und hochladen.
+const FEATURES = { projects: false, resources: false };
 
 // Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
 const PROJECT_COLS = "id, area_id, name, goal, due_date, folder, archived_at, created_at, updated_at";
@@ -162,7 +166,7 @@ let searchPending = false;
 let searchSeq = 0;
 let searchTimer;
 const isSearching = () => searchQuery.length >= 2;
-try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects" || p === "areas" || p === "resources") page = p; } catch { /* ohne Speicher weiter */ }
+try { const p = localStorage.getItem("page"); if (p === "notes" || p === "areas" || (p === "projects" && FEATURES.projects) || (p === "resources" && FEATURES.resources)) page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
 const openCount = (pred) => openTasks.filter(pred).length;
@@ -409,7 +413,7 @@ function projectPicker(s, onChange, repaintAll) {
   function paint() {
     if (s.projectId && !projectOf(s.projectId)) s.projectId = null;
     const list = projects.filter((p) => (!p.archived_at || p.id === s.projectId) && (!s.areaId || p.area_id === s.areaId));
-    el.hidden = !projects.length;
+    el.hidden = !FEATURES.projects || !projects.length;
     sel.replaceChildren(
       h("option", { value: "" }, "Kein Projekt"),
       ...list.map((p) => h("option", { value: p.id },
@@ -429,7 +433,7 @@ function resourcePicker(s, onChange) {
   const el = fgroup("Ressource (optional)", sel);
   function paint() {
     if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
-    el.hidden = !resources.length;
+    el.hidden = !FEATURES.resources || !resources.length;
     sel.replaceChildren(
       h("option", { value: "" }, "Keine Ressource"),
       ...resources.filter((r) => !r.archived_at || r.id === s.resourceId)
@@ -2042,7 +2046,7 @@ function renderAreas() {
     n.tools.replaceChildren(manage);
     const rows = areas.map((a) => {
       const nTasks = openCount((t) => t.area_id === a.id);
-      const nProj = projects.filter((p) => p.area_id === a.id && !p.archived_at).length;
+      const nProj = FEATURES.projects ? projects.filter((p) => p.area_id === a.id && !p.archived_at).length : 0;
       const nNotes = notes.filter((x) => x.area_id === a.id).length;
       return h("li", { class: "row area-item" },
         h("span", { class: "proj-ico", "aria-hidden": "true" }, "◎"),
@@ -2050,10 +2054,11 @@ function renderAreas() {
           h("span", { class: "title" }, a.name)),
         h("div", { class: "cells" },
           h("span", { class: "cell when" }, `${nTasks} offene Aufgaben`),
-          h("span", { class: "cell when" }, `${nProj} ${nProj === 1 ? "Projekt" : "Projekte"}`),
+          FEATURES.projects ? h("span", { class: "cell when" }, `${nProj} ${nProj === 1 ? "Projekt" : "Projekte"}`) : null,
           h("span", { class: "cell when" }, `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}`)));
     });
-    n.body.replaceChildren(h("ul", { class: "list t-areas" }, thead(["", "Name", "Aufgaben", "Projekte", "Notizen"]), ...rows));
+    n.body.replaceChildren(h("ul", { class: "list t-areas" + (FEATURES.projects ? "" : " no-proj") },
+      thead(FEATURES.projects ? ["", "Name", "Aufgaben", "Projekte", "Notizen"] : ["", "Name", "Aufgaben", "Notizen"]), ...rows));
     return;
   }
 
@@ -2071,7 +2076,7 @@ function renderAreas() {
     count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint area-empty" }, emptyText),
   ];
   n.body.replaceChildren(
-    ...section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area."),
+    ...(FEATURES.projects ? section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area.") : []),
     ...section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
     ...section("Notizen", ns.length, "t-notes", ["", "Name", "Area", "Tags", "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area."));
 }
@@ -2192,10 +2197,10 @@ function renderTabs() {
   const nav = [
     ["tasks", "✓", "Aufgaben", openTasks.length],
     ["notes", "✎", "Notizen", notes.length],
-    ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
+    FEATURES.projects && ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
     ["areas", "◎", "Areas", areas.length],
-    ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
-  ];
+    FEATURES.resources && ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
+  ].filter(Boolean);
   ui.tabs.replaceChildren(...nav.map(([key, icon, label, count]) => h("button", {
     type: "button", role: "tab", class: "seg-btn", "aria-selected": String(page === key),
     onClick: () => setPage(key),
