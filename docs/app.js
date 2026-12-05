@@ -6,12 +6,12 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "22";
+const APP_VERSION = "23";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
-const TASK_COLS = "id, area_id, project_id, title, details, status, due_date, priority, completed_at, created_at, updated_at";
+const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
@@ -27,7 +27,7 @@ const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
 
 // Schalter für optionale Bereiche. false = in der Oberfläche ausgeblendet (Daten und Code bleiben erhalten).
 // Zum Wiedereinschalten auf true setzen, APP_VERSION und CACHE in sw.js erhöhen und hochladen.
-const FEATURES = { projects: false, resources: false, tags: false };
+const FEATURES = { projects: false, resources: true, tags: false };
 const COL_TAGS = FEATURES.tags ? "Tags" : ""; // Spaltenüberschrift; die Spalte zeigt auch 🔗 📎 📝
 
 // Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
@@ -125,7 +125,7 @@ function dueLabel(str) {
 let areas = [];
 let openTasks = [];
 let doneTasks = [];
-let view = { type: "open", areaId: null }; // open | today | done | area | bucket (bucket: overdue | today | week | later | none)
+let view = { type: "open", areaId: null }; // open | today | done | area | resource | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
 let ui = {};          // Verweise auf Bereiche der Oberfläche
 
@@ -133,7 +133,7 @@ let ui = {};          // Verweise auf Bereiche der Oberfläche
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
 let page = "dash";                // dash | tasks | notes | projects | areas | resources (die App startet immer mit der Übersicht)
-let noteView = { areaId: null };  // null = alle Areas
+let noteView = { areaId: null, resourceId: null }; // beide null = alle
 
 // Projekte
 let projects = [];                // nach Name sortiert
@@ -150,6 +150,7 @@ let areaPageId = null;
 let resources = [];               // nach Name sortiert
 let resourcesError = null;
 let resourceView = { archived: false };
+let resourcePageId = null;
 const sortResources = () => resources.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
 const resourceOf = (id) => resources.find((r) => r.id === id);
 
@@ -177,6 +178,12 @@ function areaColor(id) {
   return i < 0 ? "" : " ac ac-" + (i % AREA_COLORS);
 }
 const areaBadge = (id) => h("span", { class: "badge" + areaColor(id) }, areaName(id));
+// Jede Aufgabe und Notiz gehört zu genau einer Area ODER einer Ressource (Ressourcen haben eine gemeinsame Farbe und ein ◆).
+const placeName = (x) => (x.resource_id ? "◆ " + (resourceOf(x.resource_id)?.name ?? "?") : areaName(x.area_id));
+const placeColor = (x) => (x.resource_id ? " ac ac-r" : areaColor(x.area_id));
+const placeBadge = (x) => h("span", { class: "badge" + placeColor(x) }, placeName(x));
+// Ressourcen, die zur Auswahl stehen (archivierte nur, wenn sie schon gewählt sind)
+const pickableResources = (selectedId) => (FEATURES.resources ? resources.filter((r) => !r.archived_at || r.id === selectedId) : []);
 const openCount = (pred) => openTasks.filter(pred).length;
 
 function compareOpen(a, b) {
@@ -205,6 +212,7 @@ function visibleTasks() {
     case "done": return [...doneTasks];
     case "today": return openTasks.filter((t) => t.due_date && t.due_date <= today).sort(compareOpen);
     case "area": return openTasks.filter((t) => t.area_id === view.areaId).sort(compareOpen);
+    case "resource": return openTasks.filter((t) => t.resource_id === view.resourceId).sort(compareOpen);
     default: return [...openTasks].sort(compareOpen);
   }
 }
@@ -256,6 +264,7 @@ async function load() {
   resources = rs.error ? [] : rs.data;
   sortResources();
   if (view.type === "area" && !areas.some((x) => x.id === view.areaId)) view = { type: "open", areaId: null };
+  if (view.type === "resource" && !resources.some((x) => x.id === view.resourceId)) view = { type: "open", areaId: null };
   render();
 }
 
@@ -441,30 +450,11 @@ function projectPicker(s, onChange, repaintAll) {
   return { el, paint };
 }
 
-// Auswahl "Ressource (optional)" für Notizen. Unabhängig von der Area; ohne Ressourcen unsichtbar.
-function resourcePicker(s, onChange) {
-  const sel = h("select", {
-    class: "field", "aria-label": "Ressource",
-    onChange: () => { s.resourceId = sel.value || null; onChange?.(); },
-  });
-  const el = fgroup("Ressource (optional)", sel);
-  function paint() {
-    if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
-    el.hidden = !FEATURES.resources || !resources.length;
-    sel.replaceChildren(
-      h("option", { value: "" }, "Keine Ressource"),
-      ...resources.filter((r) => !r.archived_at || r.id === s.resourceId)
-        .map((r) => h("option", { value: r.id }, r.name + (r.archived_at ? " · archiviert" : ""))));
-    sel.value = s.resourceId ?? "";
-  }
-  paint();
-  return { el, paint };
-}
-
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
 function taskFields(init, { onChange, onSubmit, withDetails = false }) {
   const s = {
     areaId: init.area_id ?? null,
+    resourceId: init.resource_id ?? null,
     projectId: init.project_id ?? null,
     due: init.due_date ?? null,
     priority: init.priority ?? 0,
@@ -498,11 +488,15 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
 
   function paint() {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
+    if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
 
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: choose(() => { s.areaId = a.id; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, areaBox, i),
-    }, a.name)));
+      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, areaBox, i),
+    }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
+      type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
+      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; }, areaBox, areas.length + j),
+    }, "◆ " + r.name)));
 
     const opts = dueOptions();
     const quick = opts.map((o, i) => h("button", {
@@ -535,13 +529,13 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
     input,
     details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
     h("div", { class: "fgrid" },
-      group("Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
+      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
 
   return {
     el, input, repaint: paint,
-    isValid: () => input.value.trim() !== "" && !!s.areaId,
+    isValid: () => input.value.trim() !== "" && !!(s.areaId || s.resourceId),
     values: () => ({
-      title: input.value.trim(), area_id: s.areaId, project_id: s.projectId, due_date: s.due, priority: s.priority,
+      title: input.value.trim(), area_id: s.areaId, resource_id: s.resourceId, project_id: s.projectId, due_date: s.due, priority: s.priority,
       ...(details ? { details: details.value.trim() || null } : {}),
     }),
     tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
@@ -596,6 +590,10 @@ function renderTasks() {
       key: a.id, ac: areaColor(a.id), label: a.name, count: openCount((t) => t.area_id === a.id),
       active: view.type === "area" && view.areaId === a.id, go: { type: "area", areaId: a.id },
     })),
+    ...pickableResources(null).filter((r) => !r.archived_at).map((r) => ({
+      key: r.id, ac: " ac ac-r", label: "◆ " + r.name, count: openCount((t) => t.resource_id === r.id),
+      active: view.type === "resource" && view.resourceId === r.id, go: { type: "resource", resourceId: r.id },
+    })),
     { key: "done", label: "Erledigt", count: null, active: view.type === "done", go: { type: "done" } },
   ];
   ui.filters.replaceChildren(...chips.map((c) => h("button", {
@@ -605,7 +603,7 @@ function renderTasks() {
 
   // Formular nur zeigen, wenn es Areas gibt
   const hasAreas = areas.length > 0;
-  ui.newTask.hidden = !hasAreas;
+  ui.newTask.hidden = !hasAreas && !(FEATURES.resources && resources.length);
 
   // Liste
   const tasks = visibleTasks();
@@ -620,11 +618,10 @@ function renderTasks() {
       view.type === "done" ? "Noch nichts erledigt." : "Keine offenen Aufgaben. 🎉"));
     return;
   }
-  ui.list.replaceChildren(thead(["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS]), ...tasks.map(taskRow));
+  ui.list.replaceChildren(thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]), ...tasks.map(taskRow));
 }
 
 // Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
-const resourceBadge = (id) => (resourceOf(id) ? h("span", { class: "badge resource", title: "Ressource" }, "📁 " + resourceOf(id).name) : null);
 const projectBadge = (id) => (projectName(id) ? h("span", { class: "badge project", title: "Projekt" }, "▸ " + projectName(id)) : null);
 
 // Tag-Etikett in Listen: Antippen sucht nach allem mit diesem Tag. Es ist ein span (kein button), weil es in einem button steht.
@@ -655,7 +652,7 @@ function taskRow(task) {
   if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
   if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
 
-  return h("li", { class: `row task prio-${task.priority}` + areaColor(task.area_id) + (task.status === "done" ? " done" : "") },
+  return h("li", { class: `row task prio-${task.priority}` + placeColor(task) + (task.status === "done" ? " done" : "") },
     h("button", {
       type: "button", class: "check", "aria-pressed": String(task.status === "done"),
       "aria-label": task.status === "done" ? "Wieder öffnen" : "Erledigt",
@@ -665,7 +662,7 @@ function taskRow(task) {
       h("span", { class: "title" }, task.title),
       task.details ? h("span", { class: "excerpt" }, task.details.replace(/\s+/g, " ").slice(0, 160)) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, areaBadge(task.area_id), projectBadge(task.project_id)),
+      h("span", { class: "cell area" }, placeBadge(task), projectBadge(task.project_id)),
       h("span", { class: "cell due" }, task.due_date
         ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)) : null),
       h("span", { class: "cell prio" }, task.priority > 0
@@ -681,7 +678,7 @@ const linkPainters = new Set();
 
 const taskById = (id) => openTasks.find((t) => t.id === id) ?? doneTasks.find((t) => t.id === id) ?? extraTasks.get(id);
 const noteById = (id) => notes.find((n) => n.id === id);
-const taskSub = (t) => areaName(t.area_id) + (t.status === "done" ? " · erledigt" : t.due_date ? " · " + dueLabel(t.due_date) : "");
+const taskSub = (t) => placeName(t) + (t.status === "done" ? " · erledigt" : t.due_date ? " · " + dueLabel(t.due_date) : "");
 
 async function ensureTasks(ids) {
   const missing = ids.filter((id) => !taskById(id));
@@ -748,7 +745,7 @@ function openLinkPicker({ kind, exclude, onPick }) {
 
   const local = () => (kind === "task"
     ? [...openTasks].sort(compareOpen).concat(doneTasks).map((t) => ({ id: t.id, title: t.title, sub: taskSub(t) }))
-    : notes.map((n) => ({ id: n.id, title: noteTexts(n.body).title || "(leer)", sub: areaName(n.area_id) })));
+    : notes.map((n) => ({ id: n.id, title: noteTexts(n.body).title || "(leer)", sub: placeName(n) })));
 
   async function refresh() {
     const q = input.value.trim();
@@ -758,7 +755,7 @@ function openLinkPicker({ kind, exclude, onPick }) {
       const { data, error } = await sb.rpc("search_all", { q });
       if (mine !== seq) return;
       items = error ? [] : data.filter((r) => r.kind === kind).map((r) => ({
-        id: r.id, title: kind === "task" ? r.head : noteTexts(r.head).title || "(leer)", sub: areaName(r.area_id),
+        id: r.id, title: kind === "task" ? r.head : noteTexts(r.head).title || "(leer)", sub: placeName(r),
       }));
     } else {
       items = local();
@@ -954,7 +951,7 @@ function openEditDialog(task) {
   const links = linkSection("Verknüpfte Notizen", {
     getItems: () => (taskById(task.id)?.note_ids ?? []).map((id) => {
       const n = noteById(id);
-      return { id, title: n ? noteTexts(n.body).title || "(leer)" : "(Notiz nicht geladen)", sub: n ? areaName(n.area_id) : "" };
+      return { id, title: n ? noteTexts(n.body).title || "(leer)" : "(Notiz nicht geladen)", sub: n ? placeName(n) : "" };
     }),
     addLabel: "+ Notiz verknüpfen",
     pick: () => openLinkPicker({ kind: "note", exclude: () => taskById(task.id)?.note_ids ?? [], onPick: (noteId) => linkNoteTask(noteId, task.id) }),
@@ -977,9 +974,9 @@ function openEditDialog(task) {
 // Neue Aufgabe: ein Fenster mit allen Feldern (gleich wie beim Bearbeiten, ohne Löschen und Verknüpfungen).
 // Ist gerade eine Area gewählt (Ansicht einer Area), steht sie schon darin.
 function openNewTaskDialog() {
-  if (!areas.length) { openAreasDialog(); return; }
+  if (!areas.length && !(FEATURES.resources && resources.length)) { openAreasDialog(); return; }
   const dlg = h("dialog");
-  const fields = taskFields({ area_id: view.type === "area" ? view.areaId : null }, { onChange: updateSave, onSubmit: save, withDetails: true });
+  const fields = taskFields({ area_id: view.type === "area" ? view.areaId : null, resource_id: view.type === "resource" ? view.resourceId : null }, { onChange: updateSave, onSubmit: save, withDetails: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Hinzufügen");
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
 
@@ -1441,34 +1438,36 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
 
   function paint() {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
+    if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
+    const pick = (apply, i) => (e) => {
+      apply();
+      paint();
+      onChange?.();
+      if (e.detail === 0) areaBox.children[i]?.focus();
+      else if (window.matchMedia("(pointer: fine)").matches) ta.focus();
+    };
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: (e) => {
-        s.areaId = a.id;
-        if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null;
-        paint();
-        onChange?.();
-        if (e.detail === 0) areaBox.children[i]?.focus();
-        else if (window.matchMedia("(pointer: fine)").matches) ta.focus();
-      },
-    }, a.name)));
+      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, i),
+    }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
+      type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
+      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; }, areas.length + j),
+    }, "◆ " + r.name)));
     picker?.repaint();
     projPick?.paint();
-    resPick?.paint();
   }
   const picker = tagPicker(init.tag_ids, onChange);
   const projPick = projectPicker(s, onChange, () => paint());
-  const resPick = resourcePicker(s, onChange);
   paint();
   requestAnimationFrame(() => autosize(ta));
 
   return {
     el: h("div", { class: "fields" }, toolbar, ta,
       h("div", { class: "fgrid" },
-        fgroup("Area (Pflicht)", areaBox), projPick.el, resPick.el,
+        fgroup(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el,
         FEATURES.tags ? fgroup("Tags", picker.el) : null)),
     toolbar, textarea: ta, repaint: paint,
-    isValid: () => ta.value.trim() !== "" && !!s.areaId,
+    isValid: () => ta.value.trim() !== "" && !!(s.areaId || s.resourceId),
     values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId, resource_id: s.resourceId }),
     tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
   };
@@ -1481,7 +1480,7 @@ function noteRow(note) {
   if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
   if ((note.files ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
 
-  return h("li", { class: "row note-row" + areaColor(note.area_id) + (pinned ? " pinned" : "") },
+  return h("li", { class: "row note-row" + placeColor(note) + (pinned ? " pinned" : "") },
     h("button", {
       type: "button", class: "pin", "aria-pressed": String(pinned),
       "aria-label": pinned ? "Lösen" : "Anheften", title: pinned ? "Lösen" : "Anheften",
@@ -1491,7 +1490,7 @@ function noteRow(note) {
       h("span", { class: "title" }, title || "(leer)"),
       excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, areaBadge(note.area_id), projectBadge(note.project_id), resourceBadge(note.resource_id)),
+      h("span", { class: "cell area" }, placeBadge(note), projectBadge(note.project_id)),
       h("span", { class: "cell tags" }, ...tagNodes),
       h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
@@ -1572,10 +1571,10 @@ function openNoteDialog(note) {
 // Seite "Notizen": Formular, Filter nach Area, Liste
 // Neue Notiz: ein Fenster mit allen Feldern; Dateien werden mit der Notiz gespeichert (sie braucht dafür eine Nummer).
 function openNewNoteDialog() {
-  if (!areas.length) { openAreasDialog(); return; }
+  if (!areas.length && !(FEATURES.resources && resources.length)) { openAreasDialog(); return; }
   const dlg = h("dialog");
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Notiz speichern");
-  const fields = noteFields({ area_id: noteView.areaId }, { onChange: updateSave, onSubmit: save, rows: 6 });
+  const fields = noteFields({ area_id: noteView.areaId, resource_id: noteView.resourceId }, { onChange: updateSave, onSubmit: save, rows: 6 });
 
   const pending = [];
   const pendingBox = h("div", { class: "attach" });
@@ -1654,25 +1653,27 @@ function renderNotes() {
   }
   if (noteView.areaId && !areas.some((a) => a.id === noteView.areaId)) noteView.areaId = null;
 
+  if (noteView.resourceId && !resourceOf(noteView.resourceId)) noteView.resourceId = null;
   const chips = [
-    { id: null, label: "Alle", count: notes.length },
-    ...areas.map((a) => ({ id: a.id, ac: areaColor(a.id), label: a.name, count: notes.filter((x) => x.area_id === a.id).length })),
+    { area: null, res: null, label: "Alle", count: notes.length },
+    ...areas.map((a) => ({ area: a.id, res: null, ac: areaColor(a.id), label: a.name, count: notes.filter((x) => x.area_id === a.id).length })),
+    ...pickableResources(null).filter((r) => !r.archived_at).map((r) => ({ area: null, res: r.id, ac: " ac ac-r", label: "◆ " + r.name, count: notes.filter((x) => x.resource_id === r.id).length })),
   ];
   n.filters.replaceChildren(...chips.map((c) => h("button", {
-    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.id),
-    onClick: () => { noteView.areaId = c.id; renderNotes(); },
+    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.area && noteView.resourceId === c.res),
+    onClick: () => { noteView.areaId = c.area; noteView.resourceId = c.res; renderNotes(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
 
   const weekAgo = Date.now() - 7 * 86400000;
   n.kpis.replaceChildren(h("div", { class: "kpis" },
-    kpiTile("Notizen", notes.length, `${new Set(notes.map((x) => x.area_id)).size} Areas`, "bk-all"),
+    kpiTile("Notizen", notes.length, `${new Set(notes.map((x) => x.area_id).filter(Boolean)).size} Areas` + (FEATURES.resources ? `, ${new Set(notes.map((x) => x.resource_id).filter(Boolean)).size} Ressourcen` : ""), "bk-all"),
     kpiTile("Angeheftet", notes.filter((x) => x.pinned_at).length, "oben in der Liste", "bk-today"),
     kpiTile("In 7 Tagen geändert", notes.filter((x) => new Date(x.updated_at).getTime() >= weekAgo).length, "", "bk-week"),
     kpiTile("Mit Anhang", notes.filter((x) => (x.files ?? []).length).length, "", "bk-later")));
 
-  const shown = notes.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
+  const shown = notes.filter((x) => (!noteView.areaId || x.area_id === noteView.areaId) && (!noteView.resourceId || x.resource_id === noteView.resourceId));
   n.list.replaceChildren(...(shown.length
-    ? [thead(["", "Name", "Area", COL_TAGS, "Geändert"]), ...shown.map(noteRow)]
+    ? [thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...shown.map(noteRow)]
     : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
 }
 
@@ -1937,12 +1938,12 @@ async function updateResource(id, patch) {
   render();
 }
 
-// Notizen bleiben erhalten, nur die Zuordnung entfällt (macht die Datenbank).
+// Nur möglich, wenn nichts mehr in der Ressource liegt (die Datenbank verbietet es sonst).
 async function deleteResource(id) {
   const { error } = await sb.from("resources").delete().eq("id", id);
-  if (error) throw error;
+  if (error) throw error.code === "23503" ? new Error("Es liegen noch Aufgaben oder Notizen darin. Verschiebe sie zuerst in eine andere Area oder Ressource.") : error;
   resources = resources.filter((r) => r.id !== id);
-  for (const n of notes) if (n.resource_id === id) n.resource_id = null;
+  if (resourcePageId === id) resourcePageId = null;
   render();
 }
 
@@ -2004,24 +2005,9 @@ function openResourceDialog(start) {
     try { await deleteResource(start.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
   });
 
-  // Notizen dieser Ressource (aktualisiert sich, wenn man darin etwas ändert).
-  const items = h("div", { class: "links" });
-  function paintItems() {
-    const ns = notes.filter((n) => n.resource_id === start.id);
-    items.replaceChildren(
-      h("span", { class: "label" }, "Notizen"),
-      ...(ns.length ? ns.map((n) => h("div", { class: "link-row" },
-        h("button", { type: "button", class: "link-open", onClick: () => openNoteDialog(n) },
-          h("span", { class: "title" }, noteTexts(n.body).title || "(leer)"), h("span", { class: "hint" }, areaName(n.area_id) + " · " + shortWhen(n.updated_at)))))
-        : [h("p", { class: "hint" }, "Noch keine Notizen. Wähle beim Schreiben einer Notiz diese Ressource aus.")]));
-  }
-  linkPainters.add(paintItems);
-  dlg.addEventListener("close", () => linkPainters.delete(paintItems));
-  paintItems();
-
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
     h("h2", {}, archived ? "Ressource (archiviert)" : "Ressource"),
-    fields.el, items,
+    fields.el,
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" }, archiveBtn,
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
@@ -2029,69 +2015,107 @@ function openResourceDialog(start) {
   updateSave();
 }
 
-// Seite "Ressourcen": Formular, Reiter Aktiv/Archiv, Liste
-function buildResourcesPage() {
-  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
+// Neue Ressource: kleines Fenster mit Name, Beschreibung und Finder-Ordner
+function openNewResourceDialog() {
+  const dlg = h("dialog");
+  const fields = resourceFields({}, { full: true, onChange: updateSave, onSubmit: save });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Ressource anlegen");
-  const hint = () => h("span", { class: "hint" }, "Beschreibung und Ordner trägst du danach ein.");
-  let fields = resourceFields({}, { onChange: updateSave, onSubmit: saveNew });
-
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
-  async function saveNew() {
+  async function save() {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      await createResource(fields.values());
-      fields = resourceFields({}, { onChange: updateSave, onSubmit: saveNew });
-      form.replaceChildren(fields.el, h("div", { class: "actions" }, hint(), saveBtn));
-      fields.input.focus();
+      const r = await createResource(fields.values());
+      dlg.close();
       toast("Gespeichert");
+      goResource(r.id);
     } catch (e) {
       toast("Nicht gespeichert: " + e.message, true);
+      updateSave();
     }
-    updateSave();
   }
-  form.append(fields.el, h("div", { class: "actions" }, hint(), saveBtn));
-
-  const filters = h("nav", { class: "filters", "aria-label": "Ressourcen" });
-  const list = h("ul", { class: "list t-resources" });
+  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, "Neue Ressource"),
+    fields.el,
+    h("div", { class: "row-actions" }, h("span"),
+      h("div", { class: "right" }, h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
+  showDialog(dlg);
   updateSave();
-  return { el: h("section", {}, form, filters, list), form, filters, list, updateSave };
 }
 
-function resourceRow(r) {
-  const nNotes = notes.filter((n) => n.resource_id === r.id).length;
-  return h("li", { class: "row resource-row" },
-    h("span", { class: "proj-ico", "aria-hidden": "true" }, "◆"),
-    h("button", { type: "button", class: "name", onClick: () => openResourceDialog(r) },
-      h("span", { class: "title" }, r.name),
-      r.description ? h("span", { class: "excerpt" }, r.description) : null),
-    h("div", { class: "cells" },
-      h("span", { class: "cell when" }, nNotes ? `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}` : "")));
+// Seite "Ressourcen": Übersicht als Karten, Ansicht einer Ressource mit Aufgaben und Notizen
+function buildResourcesPage() {
+  const tools = h("div", { class: "page-tools" });
+  const body = h("div");
+  return { el: h("section", {}, tools, body), tools, body };
+}
+
+// Ressourcen-Karte (Ressourcen-Seite und Übersicht)
+function resourceCardNode(r, today = iso(startOfToday())) {
+  const mine = openTasks.filter((t) => t.resource_id === r.id);
+  const late = mine.filter((t) => dueBucket(t, today) === "overdue").length;
+  const nn = notes.filter((x) => x.resource_id === r.id).length;
+  return h("button", { type: "button", class: "area-card ac ac-r", onClick: () => goResource(r.id) },
+    h("span", { class: "ac-name" }, h("span", { class: "dot" }), "◆ " + r.name),
+    h("span", { class: "ac-num" }, String(nn), h("small", {}, nn === 1 ? " Notiz" : " Notizen")),
+    h("span", { class: "ac-sub" }, `${mine.length} ${mine.length === 1 ? "offene Aufgabe" : "offene Aufgaben"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
 }
 
 function renderResources() {
   const n = ui.resources;
   if (!n) return;
-  n.form.hidden = !!resourcesError;
-  n.updateSave();
+  if (resourcePageId && !resourceOf(resourcePageId)) resourcePageId = null;
+  const addBtn = h("button", { type: "button", class: "btn primary", onClick: openNewResourceDialog }, "+ Neue Ressource");
 
   if (resourcesError) {
-    n.filters.replaceChildren();
-    n.list.replaceChildren(h("li", { class: "empty" }, "Ressourcen sind noch nicht eingerichtet: " + resourcesError));
+    n.tools.replaceChildren();
+    n.body.replaceChildren(h("div", { class: "empty" }, "Ressourcen sind noch nicht eingerichtet: " + resourcesError));
     return;
   }
-  const active = resources.filter((r) => !r.archived_at);
-  const archived = resources.filter((r) => r.archived_at);
-  n.filters.replaceChildren(...[[false, "Aktiv", active.length], [true, "Archiv", archived.length]].map(([isArchive, label, count]) => h("button", {
-    type: "button", class: "chip", "aria-pressed": String(resourceView.archived === isArchive),
-    onClick: () => { resourceView.archived = isArchive; renderResources(); },
-  }, label, count ? h("span", { class: "count" }, String(count)) : null)));
 
-  const shown = resourceView.archived ? archived : active;
-  n.list.replaceChildren(...(shown.length
-    ? [thead(["", "Name", "Inhalt"]), ...shown.map(resourceRow)]
-    : [h("li", { class: "empty" }, resourceView.archived ? "Noch nichts archiviert." : "Noch keine Ressourcen.")]));
+  // Übersicht: jede Ressource als Karte, dazu Reiter Aktiv/Archiv
+  if (!resourcePageId) {
+    const active = resources.filter((r) => !r.archived_at);
+    const archived = resources.filter((r) => r.archived_at);
+    n.tools.replaceChildren(h("nav", { class: "filters", "aria-label": "Ressourcen" },
+      ...[[false, "Aktiv", active.length], [true, "Archiv", archived.length]].map(([isArchive, label, count]) => h("button", {
+        type: "button", class: "chip", "aria-pressed": String(resourceView.archived === isArchive),
+        onClick: () => { resourceView.archived = isArchive; renderResources(); },
+      }, label, count ? h("span", { class: "count" }, String(count)) : null))), addBtn);
+    const shown = resourceView.archived ? archived : active;
+    const today = iso(startOfToday());
+    n.body.replaceChildren(shown.length
+      ? h("div", { class: "dash-areas big" }, ...shown.map((r) => resourceCardNode(r, today)))
+      : h("div", { class: "empty" }, h("p", {}, resourceView.archived ? "Noch nichts archiviert."
+        : "Noch keine Ressourcen. Eine Ressource ist eine Sammlung, zum Beispiel „Rezeptbuch“ oder „Design-Trends“.")));
+    return;
+  }
+
+  // Ansicht einer Ressource
+  const res = resourceOf(resourcePageId);
+  n.tools.replaceChildren();
+  const ts = openTasks.filter((t) => t.resource_id === res.id).sort(compareOpen);
+  const ns = notes.filter((x) => x.resource_id === res.id);
+  const today = iso(startOfToday());
+  const late = ts.filter((t) => dueBucket(t, today) === "overdue").length;
+  const hero = h("div", { class: "area-hero ac ac-r" },
+    h("div", { class: "hero-top" },
+      h("button", { type: "button", class: "btn small", onClick: () => { resourcePageId = null; renderResources(); } }, "← Alle Ressourcen"),
+      h("div", { class: "right" },
+        h("button", { type: "button", class: "btn small", onClick: () => { noteView = { areaId: null, resourceId: res.id }; setPage("notes"); render(); } }, "Notizen-Liste"),
+        h("button", { type: "button", class: "btn small", onClick: () => openResourceDialog(res) }, "Bearbeiten"))),
+    h("h2", { class: "hero-name" }, h("span", { class: "dot" }), "◆ " + res.name + (res.archived_at ? " (archiviert)" : "")),
+    res.description ? h("p", { class: "hero-desc" }, res.description) : null,
+    h("div", { class: "hero-stats" },
+      h("span", {}, h("strong", {}, String(ns.length)), ns.length === 1 ? " Notiz" : " Notizen"),
+      h("span", {}, h("strong", {}, String(ts.length)), ts.length === 1 ? " offene Aufgabe" : " offene Aufgaben"),
+      late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+  const section = (label, count, listClass, cols, rows, emptyText) => h("section", { class: "card dash-card" },
+    h("h2", {}, `${label} (${count})`),
+    count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint dash-empty" }, emptyText));
+  n.body.replaceChildren(hero, h("div", { class: "page-stack" },
+    section("Notizen", ns.length, "t-notes", ["", "Name", "Zuordnung", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Ressource."),
+    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben.")));
 }
 
 // ---------- Areas (eigene Seite: Übersicht und Ansicht je Area) ----------
@@ -2217,7 +2241,7 @@ function resultRow(r) {
   const isTask = r.kind === "task";
   const meta = [
     h("span", { class: "badge kind" }, isTask ? "Aufgabe" : "Notiz"),
-    areaBadge(r.area_id),
+    placeBadge(r),
   ];
   if (isTask && r.status === "done") meta.push(h("span", { class: "badge" }, "Erledigt"));
   if (isTask && r.status === "open" && r.due_date) meta.push(h("span", { class: "badge" }, dueLabel(r.due_date)));
@@ -2273,6 +2297,12 @@ function goTasks(v) {
   render();
   window.scrollTo({ top: 0 });
 }
+function goResource(id) {
+  resourcePageId = id;
+  setPage("resources");
+  renderResources();
+  window.scrollTo({ top: 0 });
+}
 function goArea(id) {
   areaPageId = id;
   setPage("areas");
@@ -2287,7 +2317,7 @@ function dashCard(title, ...kids) {
 // Ring: offene Aufgaben je Area. Ein Segment antippen zeigt die Aufgaben dieser Area.
 function areaDonut(parts, total) {
   const R = 46, C = 2 * Math.PI * R;
-  const svg = svgEl("svg", { viewBox: "0 0 120 120", class: "donut", role: "img", "aria-label": `${total} offene Aufgaben nach Area` },
+  const svg = svgEl("svg", { viewBox: "0 0 120 120", class: "donut", role: "img", "aria-label": `${total} offene Aufgaben nach Area und Ressource` },
     svgEl("circle", { cx: 60, cy: 60, r: R, class: "donut-bg" }));
   let acc = 0;
   for (const p of parts) {
@@ -2297,8 +2327,9 @@ function areaDonut(parts, total) {
       "stroke-dasharray": `${Math.max(len - (parts.length > 1 ? 1.5 : 0), 0.5)} ${C}`, "stroke-dashoffset": String(-acc),
       tabindex: "0", role: "button", "aria-label": `${p.name}: ${p.n} offen`,
     }, svgEl("title", {}, `${p.name}: ${p.n}`));
-    seg.addEventListener("click", () => goTasks({ type: "area", areaId: p.id }));
-    seg.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goTasks({ type: "area", areaId: p.id }); } });
+    const go = () => goTasks(p.res ? { type: "resource", resourceId: p.id } : { type: "area", areaId: p.id });
+    seg.addEventListener("click", go);
+    seg.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
     svg.append(seg);
     acc += len;
   }
@@ -2354,14 +2385,16 @@ function renderDash() {
   const kpis = taskKpis();
 
   // Ring und Liste je Area
-  const parts = areas.map((a) => ({ id: a.id, name: a.name, color: areaColor(a.id), n: openTasks.filter((t) => t.area_id === a.id).length }))
-    .filter((p) => p.n > 0).sort((a, b) => b.n - a.n);
-  const donutCard = dashCard("Offene Aufgaben je Area",
+  const parts = [
+    ...areas.map((a) => ({ id: a.id, name: a.name, color: areaColor(a.id), n: openTasks.filter((t) => t.area_id === a.id).length })),
+    ...(FEATURES.resources ? resources.map((r) => ({ id: r.id, res: true, name: "◆ " + r.name, color: " ac ac-r", n: openTasks.filter((t) => t.resource_id === r.id).length })) : []),
+  ].filter((p) => p.n > 0).sort((a, b) => b.n - a.n);
+  const donutCard = dashCard(FEATURES.resources ? "Offene Aufgaben je Area und Ressource" : "Offene Aufgaben je Area",
     total ? h("div", { class: "donut-wrap" },
       h("div", { class: "donut-box" }, areaDonut(parts, total),
         h("div", { class: "donut-mid" }, h("strong", {}, String(total)), h("span", {}, "offen"))),
       h("ul", { class: "legend" }, ...parts.map((p) => h("li", {},
-        h("button", { type: "button", class: "legend-row" + p.color, onClick: () => goTasks({ type: "area", areaId: p.id }) },
+        h("button", { type: "button", class: "legend-row" + p.color, onClick: () => goTasks(p.res ? { type: "resource", resourceId: p.id } : { type: "area", areaId: p.id }) },
           h("span", { class: "dot" }), h("span", { class: "lname" }, p.name), h("span", { class: "lnum" }, String(p.n)))))))
       : h("p", { class: "hint dash-empty" }, "Keine offenen Aufgaben. 🎉"));
 
@@ -2397,20 +2430,26 @@ function renderDash() {
     areas.length ? h("div", { class: "dash-areas" }, ...areas.map((a) => areaCardNode(a, today)))
       : h("p", { class: "hint dash-empty" }, "Noch keine Areas."));
 
+  // Ressourcen als Karten (nur aktive)
+  const activeRes = FEATURES.resources ? resources.filter((r) => !r.archived_at) : [];
+  const resCards = activeRes.length ? dashCard("Ressourcen",
+    h("div", { class: "dash-areas" }, ...activeRes.map((r) => resourceCardNode(r, today))),
+    h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("resources") }, "Alle Ressourcen →")) : null;
+
   // Listen: jetzt wichtig, neueste Notizen
   const urgent = openTasks.filter((t) => ["overdue", "today"].includes(dueBucket(t, today)) || t.priority === 2).sort(compareOpen).slice(0, 6);
   const urgentCard = dashCard("Jetzt wichtig",
-    urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS]), ...urgent.map(taskRow))
+    urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]), ...urgent.map(taskRow))
       : h("p", { class: "hint dash-empty" }, "Nichts Dringendes. 🎉"),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
   const latest = [...notes].sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
   const notesCard = dashCard("Neueste Notizen",
-    latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Area", COL_TAGS, "Geändert"]), ...latest.map(noteRow))
+    latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...latest.map(noteRow))
       : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →"));
 
   d.replaceChildren(head, kpis, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)),
-    areaCards, urgentCard, notesCard);
+    areaCards, resCards, urgentCard, notesCard);
 }
 
 // ---------- Umschalter Aufgaben / Notizen ----------

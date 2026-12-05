@@ -389,6 +389,9 @@ select.field { appearance: auto; }
   .ac-8 { --ac-bg: #4a3228; --ac-fg: #e8d5cc; }
   .ac-9 { --ac-bg: #3e4a20; --ac-fg: #e4f0c8; }
 }
+/* Ressourcen: eine gemeinsame Farbe (Schiefergrau-Blau) */
+.ac-r { --ac-bg: #e3e8ee; --ac-fg: #1f2d3d; --ac-dot: #5b6b7f; }
+@media (prefers-color-scheme: dark) { .ac-r { --ac-bg: #2f3a47; --ac-fg: #dbe4ee; } }
 .badge.ac, .cell.area .badge.ac { background: var(--ac-bg); color: var(--ac-fg); }
 .chip.ac::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ac-dot); flex: none; }
 .chip.ac[aria-pressed="true"] { background: var(--ac-bg); color: var(--ac-fg); }
@@ -527,3 +530,6 @@ div.kpi:hover { transform: none; box-shadow: none; }
 .filters .chip.ac[aria-pressed="true"] { background: var(--ac-dot); border-color: var(--ac-dot); color: #fff; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
 .filters .chip.ac[aria-pressed="true"]::before { background: #fff; }
 .filters .chip .count { font-size: .9em; font-weight: 600; opacity: .75; }
+
+.hero-desc { margin: 0; opacity: .85; }
+.area-hero .hero-top .right { display: flex; gap: 8px; }
