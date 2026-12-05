@@ -6,13 +6,13 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "9";
+const APP_VERSION = "10";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
-const TASK_COLS = "id, area_id, title, status, due_date, priority, completed_at, created_at, updated_at";
-const NOTE_COLS = "id, area_id, body, pinned_at, created_at, updated_at";
+const TASK_COLS = "id, area_id, project_id, title, status, due_date, priority, completed_at, created_at, updated_at";
+const NOTE_COLS = "id, area_id, project_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
 const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id), attachments(id, file_name, mime_type, size_bytes, storage_path)";
@@ -24,6 +24,9 @@ const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
   ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id), task_ids: (note_tasks ?? []).map((x) => x.task_id),
   files: attachments ?? [],
 });
+
+// Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
+const PROJECT_COLS = "id, area_id, name, goal, due_date, folder, archived_at, created_at, updated_at";
 
 const PRIORITIES = [
   { value: 0, label: "Normal" },
@@ -122,8 +125,16 @@ let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
 // Notizen
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
-let page = "tasks";               // tasks | notes
+let page = "tasks";               // tasks | notes | projects
 let noteView = { areaId: null };  // null = alle Areas
+
+// Projekte
+let projects = [];                // nach Name sortiert
+let projectsError = null;
+let projectView = { archived: false };
+const sortProjects = () => projects.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
+const projectName = (id) => projects.find((p) => p.id === id)?.name;
+const projectOf = (id) => projects.find((p) => p.id === id);
 
 // Tags
 let tags = [];                    // [{ id, name }], nach Name sortiert
@@ -138,7 +149,7 @@ let searchPending = false;
 let searchSeq = 0;
 let searchTimer;
 const isSearching = () => searchQuery.length >= 2;
-try { if (localStorage.getItem("page") === "notes") page = "notes"; } catch { /* ohne Speicher weiter */ }
+try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects") page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
 const openCount = (pred) => openTasks.filter(pred).length;
@@ -180,12 +191,13 @@ function applyTask(row) {
 
 // ---------- Daten laden und speichern ----------
 async function load() {
-  const [a, o, d, nt, tg] = await Promise.all([
+  const [a, o, d, nt, tg, pr] = await Promise.all([
     sb.from("areas").select("*").order("sort_order").order("name"),
     sb.from("tasks").select(TASK_SEL).eq("status", "open"),
     sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
     sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
     sb.from("tags").select("id, name"),
+    sb.from("projects").select(PROJECT_COLS),
   ]);
   const err = a.error || o.error || d.error;
   if (err) {
@@ -201,6 +213,9 @@ async function load() {
   tagsError = tg.error ? tg.error.message : null;
   tags = tg.error ? [] : tg.data;
   sortTags();
+  projectsError = pr.error ? pr.error.message : null;
+  projects = pr.error ? [] : pr.data;
+  sortProjects();
   if (view.type === "area" && !areas.some((x) => x.id === view.areaId)) view = { type: "open", areaId: null };
   render();
 }
@@ -357,10 +372,42 @@ function tagPicker(initIds, onChange) {
   };
 }
 
+// Eine beschriftete Gruppe in den Formularen.
+const fgroup = (label, box) => h("div", { class: "fg" }, h("span", { class: "label" }, label), box);
+
+// Auswahl "Projekt (optional)" für Aufgaben und Notizen. Wählt man ein Projekt, wird dessen Area übernommen.
+// Ist eine Area gewählt, zeigt die Liste nur deren Projekte. Ohne Projekte bleibt die Gruppe unsichtbar.
+function projectPicker(s, onChange, repaintAll) {
+  const sel = h("select", {
+    class: "field", "aria-label": "Projekt",
+    onChange: () => {
+      s.projectId = sel.value || null;
+      const p = projectOf(s.projectId);
+      if (p) s.areaId = p.area_id;
+      repaintAll();
+      onChange?.();
+    },
+  });
+  const el = fgroup("Projekt (optional)", sel);
+  function paint() {
+    if (s.projectId && !projectOf(s.projectId)) s.projectId = null;
+    const list = projects.filter((p) => (!p.archived_at || p.id === s.projectId) && (!s.areaId || p.area_id === s.areaId));
+    el.hidden = !projects.length;
+    sel.replaceChildren(
+      h("option", { value: "" }, "Kein Projekt"),
+      ...list.map((p) => h("option", { value: p.id },
+        p.name + (s.areaId ? "" : " (" + areaName(p.area_id) + ")") + (p.archived_at ? " · archiviert" : ""))));
+    sel.value = s.projectId ?? "";
+  }
+  paint();
+  return { el, paint };
+}
+
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
 function taskFields(init, { onChange, onSubmit }) {
   const s = {
     areaId: init.area_id ?? null,
+    projectId: init.project_id ?? null,
     due: init.due_date ?? null,
     priority: init.priority ?? 0,
   };
@@ -389,7 +436,7 @@ function taskFields(init, { onChange, onSubmit }) {
 
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
       type: "button", class: "chip", "aria-pressed": String(s.areaId === a.id),
-      onClick: choose(() => { s.areaId = a.id; }, areaBox, i),
+      onClick: choose(() => { s.areaId = a.id; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, areaBox, i),
     }, a.name)));
 
     const opts = dueOptions();
@@ -411,21 +458,23 @@ function taskFields(init, { onChange, onSubmit }) {
       onClick: choose(() => { s.priority = p.value; }, prioBox, i),
     }, p.label)));
     picker?.repaint();
+    projPick?.paint();
   }
   const picker = tagPicker(init.tag_ids, onChange);
+  const projPick = projectPicker(s, onChange, () => paint());
   paint();
 
   // Jede Auswahl ist eine Gruppe; im breiten Formular stehen die Gruppen nebeneinander.
-  const group = (label, box) => h("div", { class: "fg" }, h("span", { class: "label" }, label), box);
+  const group = fgroup;
   const el = h("div", { class: "fields" },
     input,
     h("div", { class: "fgrid" },
-      group("Area (Pflicht)", areaBox), group("Fällig", dueBox), group("Dringlichkeit", prioBox), group("Tags", picker.el)));
+      group("Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), group("Tags", picker.el)));
 
   return {
     el, input, repaint: paint,
     isValid: () => input.value.trim() !== "" && !!s.areaId,
-    values: () => ({ title: input.value.trim(), area_id: s.areaId, due_date: s.due, priority: s.priority }),
+    values: () => ({ title: input.value.trim(), area_id: s.areaId, project_id: s.projectId, due_date: s.due, priority: s.priority }),
     tagSel: () => picker.selection(),
   };
 }
@@ -457,6 +506,7 @@ function render() {
   renderTabs();
   renderTasks();
   renderNotes();
+  renderProjects();
   if (isSearching()) runSearch(); // Trefferliste nach Änderungen auffrischen
   linkPainters.forEach((paint) => paint()); // offene Verknüpfungslisten in Dialogen auffrischen
 }
@@ -501,6 +551,9 @@ function renderTasks() {
   ui.list.replaceChildren(thead(["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"]), ...tasks.map(taskRow));
 }
 
+// Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
+const projectBadge = (id) => (projectName(id) ? h("span", { class: "badge project", title: "Projekt" }, "▸ " + projectName(id)) : null);
+
 // Tag-Etikett in Listen: Antippen sucht nach allem mit diesem Tag. Es ist ein span (kein button), weil es in einem button steht.
 function tagBadge(label) {
   const go = (e) => { e.stopPropagation(); e.preventDefault(); searchByTag(label.replace(/^#/, "")); };
@@ -537,7 +590,7 @@ function taskRow(task) {
     h("button", { type: "button", class: "name", onClick: () => openEditDialog(task) },
       h("span", { class: "title" }, task.title)),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(task.area_id))),
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(task.area_id)), projectBadge(task.project_id)),
       h("span", { class: "cell due" }, task.due_date
         ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)) : null),
       h("span", { class: "cell prio" }, task.priority > 0
@@ -944,7 +997,7 @@ function openAreasDialog() {
   async function remove(area) {
     const { error } = await sb.from("areas").delete().eq("id", area.id);
     if (error) {
-      if (error.code === "23503") toast("Diese Area enthält noch Aufgaben oder Notizen (auch erledigte Aufgaben). Verschiebe oder lösche sie zuerst.", true);
+      if (error.code === "23503") toast("Diese Area enthält noch Aufgaben, Notizen oder Projekte (auch erledigte Aufgaben). Verschiebe oder lösche sie zuerst.", true);
       else toast("Nicht gelöscht: " + error.message, true);
       return;
     }
@@ -1266,7 +1319,7 @@ function noteToolbar(ta) {
 
 // Eingabefelder für eine Notiz: Werkzeugleiste, Textfeld, Area (Pflicht)
 function noteFields(init, { onChange, onSubmit, rows = 4 }) {
-  const s = { areaId: init.area_id ?? null };
+  const s = { areaId: init.area_id ?? null, projectId: init.project_id ?? null };
   const ta = h("textarea", {
     class: "text-input note-input", rows, placeholder: "Notiz …", maxlength: 20000, "aria-label": "Notiztext",
     onInput: () => { autosize(ta); onChange?.(); },
@@ -1285,6 +1338,7 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
       type: "button", class: "chip", "aria-pressed": String(s.areaId === a.id),
       onClick: (e) => {
         s.areaId = a.id;
+        if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null;
         paint();
         onChange?.();
         if (e.detail === 0) areaBox.children[i]?.focus();
@@ -1292,19 +1346,21 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
       },
     }, a.name)));
     picker?.repaint();
+    projPick?.paint();
   }
   const picker = tagPicker(init.tag_ids, onChange);
+  const projPick = projectPicker(s, onChange, () => paint());
   paint();
   requestAnimationFrame(() => autosize(ta));
 
   return {
     el: h("div", { class: "fields" }, toolbar, ta,
       h("div", { class: "fgrid" },
-        h("div", { class: "fg" }, h("span", { class: "label" }, "Area (Pflicht)"), areaBox),
-        h("div", { class: "fg" }, h("span", { class: "label" }, "Tags"), picker.el))),
+        fgroup("Area (Pflicht)", areaBox), projPick.el,
+        fgroup("Tags", picker.el))),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!s.areaId,
-    values: () => ({ body: ta.value.trim(), area_id: s.areaId }),
+    values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId }),
     tagSel: () => picker.selection(),
   };
 }
@@ -1326,7 +1382,7 @@ function noteRow(note) {
       h("span", { class: "title" }, title || "(leer)"),
       excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id))),
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id)), projectBadge(note.project_id)),
       h("span", { class: "cell tags" }, ...tagNodes),
       h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
@@ -1500,6 +1556,234 @@ function renderNotes() {
     : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
 }
 
+// ---------- Projekte ----------
+async function createProject(values) {
+  const { data, error } = await sb.from("projects").insert(values).select(PROJECT_COLS).single();
+  if (error) throw error;
+  projects.push(data);
+  sortProjects();
+  render();
+  return data;
+}
+
+async function updateProject(id, patch) {
+  const { data, error } = await sb.from("projects").update(patch).eq("id", id).select(PROJECT_COLS).single();
+  if (error) throw error;
+  projects = projects.map((p) => (p.id === id ? data : p));
+  sortProjects();
+  render();
+}
+
+// Aufgaben und Notizen bleiben erhalten, nur die Zuordnung entfällt (macht die Datenbank).
+async function deleteProject(id) {
+  const { error } = await sb.from("projects").delete().eq("id", id);
+  if (error) throw error;
+  projects = projects.filter((p) => p.id !== id);
+  for (const x of [...openTasks, ...doneTasks, ...extraTasks.values(), ...notes]) if (x.project_id === id) x.project_id = null;
+  render();
+}
+
+// Eingabefelder für ein Projekt. Kurz (Formular): Name und Area. Voll (Dialog): zusätzlich Ziel, Enddatum, Finder-Ordner.
+function projectFields(init, { onChange, onSubmit, full = false, lockArea = false }) {
+  const s = { areaId: init.area_id ?? null };
+  const name = h("input", {
+    type: "text", class: "text-input", placeholder: "Neues Projekt …", value: init.name ?? "",
+    maxlength: 120, enterkeyhint: "done", autocomplete: "off", "aria-label": "Projektname",
+    onInput: () => onChange?.(),
+    onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); onSubmit?.(); } },
+  });
+  const areaBox = h("div", { class: "chips", role: "group", "aria-label": "Area" });
+  function paint() {
+    if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
+    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
+      type: "button", class: "chip", disabled: lockArea && s.areaId !== a.id, "aria-pressed": String(s.areaId === a.id),
+      onClick: (e) => {
+        s.areaId = a.id;
+        paint();
+        onChange?.();
+        if (e.detail === 0) areaBox.children[i]?.focus();
+        else if (window.matchMedia("(pointer: fine)").matches) name.focus();
+      },
+    }, a.name)));
+  }
+  paint();
+
+  const goal = h("input", { type: "text", class: "field", value: init.goal ?? "", maxlength: 500, placeholder: "Was soll am Ende erreicht sein?", "aria-label": "Ziel" });
+  const due = h("input", { type: "date", class: "field", value: init.due_date ?? "", "aria-label": "Enddatum" });
+  const folder = h("input", {
+    type: "text", class: "field", value: init.folder ?? "", maxlength: 500, placeholder: "~/01 Projekte/Umzug", "aria-label": "Finder-Ordner",
+    autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+  });
+  const copyBtn = h("button", {
+    type: "button", class: "btn small",
+    onClick: async () => {
+      const v = folder.value.trim();
+      if (!v) { toast("Noch kein Pfad eingetragen.", true); return; }
+      try { await navigator.clipboard.writeText(v); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
+    },
+  }, "Pfad kopieren");
+
+  const groups = [fgroup(lockArea ? "Area (gilt für das ganze Projekt)" : "Area (Pflicht)", areaBox)];
+  if (full) {
+    groups.push(fgroup("Ziel", goal), fgroup("Enddatum (optional)", due),
+      fgroup("Finder-Ordner (optional)", h("div", {},
+        h("div", { class: "area-row" }, folder, copyBtn),
+        h("p", { class: "hint" }, "Der Pfad dient der Orientierung. Die App kann den Ordner nicht selbst öffnen."))));
+  }
+  return {
+    el: h("div", { class: "fields" }, name, h("div", { class: "fgrid" }, ...groups)),
+    input: name, repaint: paint,
+    isValid: () => name.value.trim() !== "" && !!s.areaId,
+    values: () => (full
+      ? { name: name.value.trim(), area_id: s.areaId, goal: goal.value.trim() || null, due_date: due.value || null, folder: folder.value.trim() || null }
+      : { name: name.value.trim(), area_id: s.areaId }),
+  };
+}
+
+function openProjectDialog(start) {
+  const project = () => projectOf(start.id) ?? start;
+  const used = [...openTasks, ...doneTasks, ...notes].some((x) => x.project_id === start.id);
+  const dlg = h("dialog");
+  const fields = projectFields(start, { full: true, lockArea: used, onChange: updateSave, onSubmit: save });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
+  function updateSave() { saveBtn.disabled = !fields.isValid(); }
+
+  async function save() {
+    if (!fields.isValid()) return;
+    saveBtn.disabled = true;
+    try {
+      await updateProject(start.id, fields.values());
+      dlg.close();
+    } catch (e) {
+      toast("Nicht gespeichert: " + e.message, true);
+      updateSave();
+    }
+  }
+
+  const archived = !!project().archived_at;
+  const archiveBtn = h("button", {
+    type: "button", class: "btn",
+    onClick: async () => {
+      try {
+        await updateProject(start.id, { archived_at: archived ? null : new Date().toISOString() });
+        toast(archived ? "Wiederhergestellt" : "Archiviert");
+        dlg.close();
+      } catch (e) { toast("Nicht geändert: " + e.message, true); }
+    },
+  }, archived ? "Wiederherstellen" : "Archivieren");
+  const del = confirmButton("Löschen", "Wirklich löschen?", async () => {
+    try { await deleteProject(start.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
+  });
+
+  // Was zum Projekt gehört (aktualisiert sich, wenn man darin etwas ändert).
+  const items = h("div", { class: "links" });
+  function paintItems() {
+    const ts = openTasks.filter((t) => t.project_id === start.id).sort(compareOpen);
+    const ns = notes.filter((n) => n.project_id === start.id);
+    const doneN = doneTasks.filter((t) => t.project_id === start.id).length;
+    const rowBtn = (title, sub, onClick) => h("div", { class: "link-row" },
+      h("button", { type: "button", class: "link-open", onClick },
+        h("span", { class: "title" }, title), sub ? h("span", { class: "hint" }, sub) : null));
+    items.replaceChildren(
+      h("span", { class: "label" }, "Offene Aufgaben"),
+      ...(ts.length ? ts.map((t) => rowBtn(t.title, t.due_date ? dueLabel(t.due_date) : "", () => openEditDialog(t)))
+        : [h("p", { class: "hint" }, doneN ? `Keine offenen Aufgaben (${doneN} erledigt).` : "Noch keine Aufgaben. Wähle beim Anlegen einer Aufgabe dieses Projekt aus.")]),
+      h("span", { class: "label" }, "Notizen"),
+      ...(ns.length ? ns.map((n) => rowBtn(noteTexts(n.body).title || "(leer)", shortWhen(n.updated_at), () => openNoteDialog(n)))
+        : [h("p", { class: "hint" }, "Noch keine Notizen.")]));
+  }
+  linkPainters.add(paintItems);
+  dlg.addEventListener("close", () => linkPainters.delete(paintItems));
+  paintItems();
+
+  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, archived ? "Projekt (archiviert)" : "Projekt"),
+    fields.el, items,
+    h("div", { class: "row-actions" }, del,
+      h("div", { class: "right" }, archiveBtn,
+        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
+  showDialog(dlg, { focusDialog: true });
+  updateSave();
+}
+
+// Seite "Projekte": Formular, Reiter Aktiv/Archiv, Liste
+function buildProjectsPage() {
+  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Projekt anlegen");
+  let fields = projectFields({}, { onChange: updateSave, onSubmit: saveNew });
+
+  function updateSave() { saveBtn.disabled = !fields.isValid(); }
+  async function saveNew() {
+    if (!fields.isValid()) return;
+    saveBtn.disabled = true;
+    try {
+      await createProject(fields.values());
+      fields = projectFields({}, { onChange: updateSave, onSubmit: saveNew });
+      form.replaceChildren(fields.el, h("div", { class: "actions" }, h("span", { class: "hint" }, "Ziel, Enddatum und Ordner trägst du danach ein."), saveBtn));
+      fields.input.focus();
+      toast("Gespeichert");
+    } catch (e) {
+      toast("Nicht gespeichert: " + e.message, true);
+    }
+    updateSave();
+  }
+  form.append(fields.el, h("div", { class: "actions" }, h("span", { class: "hint" }, "Ziel, Enddatum und Ordner trägst du danach ein."), saveBtn));
+
+  const filters = h("nav", { class: "filters", "aria-label": "Projekte" });
+  const list = h("ul", { class: "list t-projects" });
+  updateSave();
+  return { el: h("section", {}, form, filters, list), form, filters, list, repaint: () => fields.repaint(), updateSave };
+}
+
+function projectRow(p) {
+  const nTasks = openCount((t) => t.project_id === p.id);
+  const nNotes = notes.filter((n) => n.project_id === p.id).length;
+  const overdue = !p.archived_at && p.due_date && p.due_date < iso(startOfToday());
+  const counts = [nTasks ? `${nTasks} offen` : null, nNotes ? `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}` : null].filter(Boolean).join(" · ");
+  return h("li", { class: "row project-row" },
+    h("span", { class: "proj-ico", "aria-hidden": "true" }, "▸"),
+    h("button", { type: "button", class: "name", onClick: () => openProjectDialog(p) },
+      h("span", { class: "title" }, p.name),
+      p.goal ? h("span", { class: "excerpt" }, p.goal) : null),
+    h("div", { class: "cells" },
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(p.area_id))),
+      h("span", { class: "cell due" }, p.due_date
+        ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(p.due_date)) : null),
+      h("span", { class: "cell when" }, counts)));
+}
+
+function renderProjects() {
+  const n = ui.projects;
+  if (!n) return;
+  n.form.hidden = !areas.length || !!projectsError;
+  n.repaint();
+  n.updateSave();
+
+  if (projectsError) {
+    n.filters.replaceChildren();
+    n.list.replaceChildren(h("li", { class: "empty" }, "Projekte sind noch nicht eingerichtet: " + projectsError));
+    return;
+  }
+  if (!areas.length) {
+    n.filters.replaceChildren();
+    n.list.replaceChildren(h("li", { class: "empty" },
+      h("p", {}, "Lege zuerst deine erste Area an."),
+      h("button", { type: "button", class: "btn primary", onClick: openAreasDialog }, "Areas verwalten")));
+    return;
+  }
+  const active = projects.filter((p) => !p.archived_at);
+  const archived = projects.filter((p) => p.archived_at);
+  n.filters.replaceChildren(...[[false, "Aktiv", active.length], [true, "Archiv", archived.length]].map(([isArchive, label, count]) => h("button", {
+    type: "button", class: "chip", "aria-pressed": String(projectView.archived === isArchive),
+    onClick: () => { projectView.archived = isArchive; renderProjects(); },
+  }, label, count ? h("span", { class: "count" }, String(count)) : null)));
+
+  const shown = projectView.archived ? archived : active;
+  n.list.replaceChildren(...(shown.length
+    ? [thead(["", "Name", "Area", "Enddatum", "Inhalt"]), ...shown.map(projectRow)]
+    : [h("li", { class: "empty" }, projectView.archived ? "Noch nichts archiviert." : "Noch keine Projekte.")]));
+}
+
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
 // Die Datenbank-Funktion search_all liefert Treffer; Fundstellen sind mit «…» markiert.
 function buildSearch() {
@@ -1613,17 +1897,21 @@ function renderSearch() {
 function renderTabs() {
   if (!ui.tabs) return;
   // Navigation: auf breiten Bildschirmen eine Liste in der Seitenleiste, auf dem Handy ein Umschalter
-  const nav = [["tasks", "✓", "Aufgaben", openTasks.length], ["notes", "✎", "Notizen", notes.length]];
+  const nav = [
+    ["tasks", "✓", "Aufgaben", openTasks.length],
+    ["notes", "✎", "Notizen", notes.length],
+    ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
+  ];
   ui.tabs.replaceChildren(...nav.map(([key, icon, label, count]) => h("button", {
     type: "button", role: "tab", class: "seg-btn", "aria-selected": String(page === key),
     onClick: () => setPage(key),
   }, h("span", { class: "nav-icon", "aria-hidden": "true" }, icon), label,
     count ? h("span", { class: "count" }, String(count)) : null)));
-  ui.title.replaceChildren(
-    h("span", { class: "page-icon", "aria-hidden": "true" }, page === "tasks" ? "✓" : "✎"),
-    page === "tasks" ? "Aufgaben" : "Notizen");
+  const cur = nav.find((x) => x[0] === page) ?? nav[0];
+  ui.title.replaceChildren(h("span", { class: "page-icon", "aria-hidden": "true" }, cur[1]), cur[2]);
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
+  ui.projectsPage.hidden = isSearching() || page !== "projects";
   renderSearch();
 }
 
@@ -1668,10 +1956,12 @@ function showApp() {
     title: h("h1", {}, "Aufgaben"),
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
     notes: buildNotesPage(),
+    projects: buildProjectsPage(),
     search: buildSearch(),
   };
   ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
   ui.notesPage = ui.notes.el;
+  ui.projectsPage = ui.projects.el;
 
   // Seitenleiste (auf dem Handy oben) und Inhalt
   root.replaceChildren(h("div", { class: "layout" },
@@ -1686,7 +1976,7 @@ function showApp() {
       ui.tabs),
     h("main", { class: "main" },
       h("header", { class: "page-head" }, ui.title),
-      ui.tasksPage, ui.notesPage, ui.search.page)));
+      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.search.page)));
   renderTabs();
 
   updateSave();
@@ -1696,7 +1986,7 @@ function showApp() {
 // ---------- Anmeldung ----------
 function showLogin() {
   appMounted = false;
-  areas = []; openTasks = []; doneTasks = []; notes = []; tags = [];
+  areas = []; openTasks = []; doneTasks = []; notes = []; tags = []; projects = [];
   clearSearch();
   const err = h("p", { class: "error", role: "alert" });
   const email = h("input", { type: "email", class: "field", required: true, autocomplete: "username", placeholder: "E-Mail", "aria-label": "E-Mail" });
