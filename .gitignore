@@ -7,3 +7,6 @@
 .env.*
 *.key
 *-token
+
+# Notion-Exporte enthalten private Daten, nie einchecken
+*.zip
