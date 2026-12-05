@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "12";
+const APP_VERSION = "13";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1639,7 +1639,7 @@ function folderRow(folder) {
     onClick: () => {
       if (!needPath()) return;
       toast("Öffne im Finder …");
-      location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent("Ordner öffnen") + "&input=text&text=" + encodeURIComponent(path());
+      location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent("Ordner öffnen".normalize("NFD")) + "&input=text&text=" + encodeURIComponent(path());
     },
   }, "Im Finder öffnen") : null;
   return h("div", {},
