@@ -2,7 +2,7 @@
 // Mit Internet gilt immer: zuerst beim Server nachfragen (frische Version), der Speicher ist nur die Reserve.
 // Daten (Aufgaben, Notizen) kommen immer frisch von Supabase und werden hier NICHT zwischengespeichert.
 // Nach jeder Änderung an den App-Dateien die Zahl in CACHE und in app.js (APP_VERSION) erhöhen.
-const CACHE = "aufgaben-v23";
+const CACHE = "aufgaben-v24";
 const SHELL = [
   "./",
   "index.html",

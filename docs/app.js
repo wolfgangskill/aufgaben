@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "23";
+const APP_VERSION = "24";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -450,8 +450,16 @@ function projectPicker(s, onChange, repaintAll) {
   return { el, paint };
 }
 
+// Beim Bearbeiten steht nur die gewählte Area/Ressource da, mit "Ändern" lassen sich alle zeigen.
+function collapsePlace(chips, isOpen, expand) {
+  const chosen = chips.find((c) => c.getAttribute("aria-pressed") === "true");
+  if (isOpen || !chosen) return chips;
+  return [chosen, h("button", { type: "button", class: "chip ghost", onClick: expand }, "Ändern")];
+}
+
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
-function taskFields(init, { onChange, onSubmit, withDetails = false }) {
+function taskFields(init, { onChange, onSubmit, withDetails = false, compact = false }) {
+  let placeOpen = !compact;
   const s = {
     areaId: init.area_id ?? null,
     resourceId: init.resource_id ?? null,
@@ -490,13 +498,14 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
     if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
 
-    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
+    const placeChips = [...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, areaBox, i),
+      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; if (compact) placeOpen = false; }, areaBox, i),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; }, areaBox, areas.length + j),
-    }, "◆ " + r.name)));
+      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; if (compact) placeOpen = false; }, areaBox, areas.length + j),
+    }, "◆ " + r.name))];
+    areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
 
     const opts = dueOptions();
     const quick = opts.map((o, i) => h("button", {
@@ -928,7 +937,7 @@ function attachmentSection(noteId) {
 // ---------- Dialog: Aufgabe bearbeiten ----------
 function openEditDialog(task) {
   const dlg = h("dialog");
-  const fields = taskFields(task, { onChange: updateSave, onSubmit: save, withDetails: true });
+  const fields = taskFields(task, { onChange: updateSave, onSubmit: save, withDetails: true, compact: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
 
@@ -1422,7 +1431,8 @@ function noteToolbar(ta) {
 }
 
 // Eingabefelder für eine Notiz: Werkzeugleiste, Textfeld, Area (Pflicht)
-function noteFields(init, { onChange, onSubmit, rows = 4 }) {
+function noteFields(init, { onChange, onSubmit, rows = 4, compact = false }) {
+  let placeOpen = !compact;
   const s = { areaId: init.area_id ?? null, projectId: init.project_id ?? null, resourceId: init.resource_id ?? null };
   const ta = h("textarea", {
     class: "text-input note-input", rows, placeholder: "Notiz …", maxlength: 20000, "aria-label": "Notiztext",
@@ -1446,13 +1456,14 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
       if (e.detail === 0) areaBox.children[i]?.focus();
       else if (window.matchMedia("(pointer: fine)").matches) ta.focus();
     };
-    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
+    const placeChips = [...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, i),
+      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; if (compact) placeOpen = false; }, i),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; }, areas.length + j),
-    }, "◆ " + r.name)));
+      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; if (compact) placeOpen = false; }, areas.length + j),
+    }, "◆ " + r.name))];
+    areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
     picker?.repaint();
     projPick?.paint();
   }
@@ -1497,7 +1508,7 @@ function noteRow(note) {
 
 function openNoteDialog(note) {
   const dlg = h("dialog");
-  const fields = noteFields(note, { onChange: updateSave, onSubmit: save, rows: 10 });
+  const fields = noteFields(note, { onChange: updateSave, onSubmit: save, rows: 10, compact: true });
   const preview = h("div", { class: "card preview", hidden: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
   let mode = "write";

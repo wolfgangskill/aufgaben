@@ -533,3 +533,5 @@ div.kpi:hover { transform: none; box-shadow: none; }
 
 .hero-desc { margin: 0; opacity: .85; }
 .area-hero .hero-top .right { display: flex; gap: 8px; }
+
+.chip.ghost { background: transparent; border-style: dashed; color: var(--muted); }
