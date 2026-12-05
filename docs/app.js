@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "24";
+const APP_VERSION = "25";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1273,6 +1273,9 @@ async function deleteNote(id) {
 
 // Liste: erste Zeile = Überschrift, Rest = Auszug. Markdown-Zeichen werden dafür entfernt.
 const plainLine = (l) => l.replace(/^\s*(#{1,3}\s+|[-*]\s+|\d+\.\s+)/, "").replace(/\*\*|\*/g, "").trim();
+// Notizen in Ressourcen (zum Beispiel Rezepte) leben nur in ihrer Ressource, nicht im Reiter "Notizen".
+const areaNotes = () => notes.filter((x) => !x.resource_id);
+
 function noteTexts(body) {
   const lines = body.split("\n").map(plainLine).filter(Boolean);
   return { title: (lines[0] ?? "").slice(0, 120), excerpt: lines.slice(1).join(" · ").slice(0, 160) };
@@ -1664,25 +1667,25 @@ function renderNotes() {
   }
   if (noteView.areaId && !areas.some((a) => a.id === noteView.areaId)) noteView.areaId = null;
 
-  if (noteView.resourceId && !resourceOf(noteView.resourceId)) noteView.resourceId = null;
+  noteView.resourceId = null;
+  const mine = areaNotes();
   const chips = [
-    { area: null, res: null, label: "Alle", count: notes.length },
-    ...areas.map((a) => ({ area: a.id, res: null, ac: areaColor(a.id), label: a.name, count: notes.filter((x) => x.area_id === a.id).length })),
-    ...pickableResources(null).filter((r) => !r.archived_at).map((r) => ({ area: null, res: r.id, ac: " ac ac-r", label: "◆ " + r.name, count: notes.filter((x) => x.resource_id === r.id).length })),
+    { area: null, label: "Alle", count: mine.length },
+    ...areas.map((a) => ({ area: a.id, ac: areaColor(a.id), label: a.name, count: mine.filter((x) => x.area_id === a.id).length })),
   ];
   n.filters.replaceChildren(...chips.map((c) => h("button", {
-    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.area && noteView.resourceId === c.res),
-    onClick: () => { noteView.areaId = c.area; noteView.resourceId = c.res; renderNotes(); },
+    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.area),
+    onClick: () => { noteView.areaId = c.area; renderNotes(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
 
   const weekAgo = Date.now() - 7 * 86400000;
   n.kpis.replaceChildren(h("div", { class: "kpis" },
-    kpiTile("Notizen", notes.length, `${new Set(notes.map((x) => x.area_id).filter(Boolean)).size} Areas` + (FEATURES.resources ? `, ${new Set(notes.map((x) => x.resource_id).filter(Boolean)).size} Ressourcen` : ""), "bk-all"),
-    kpiTile("Angeheftet", notes.filter((x) => x.pinned_at).length, "oben in der Liste", "bk-today"),
-    kpiTile("In 7 Tagen geändert", notes.filter((x) => new Date(x.updated_at).getTime() >= weekAgo).length, "", "bk-week"),
-    kpiTile("Mit Anhang", notes.filter((x) => (x.files ?? []).length).length, "", "bk-later")));
+    kpiTile("Notizen", mine.length, `${new Set(mine.map((x) => x.area_id)).size} Areas`, "bk-all"),
+    kpiTile("Angeheftet", mine.filter((x) => x.pinned_at).length, "oben in der Liste", "bk-today"),
+    kpiTile("In 7 Tagen geändert", mine.filter((x) => new Date(x.updated_at).getTime() >= weekAgo).length, "", "bk-week"),
+    kpiTile("Mit Anhang", mine.filter((x) => (x.files ?? []).length).length, "", "bk-later")));
 
-  const shown = notes.filter((x) => (!noteView.areaId || x.area_id === noteView.areaId) && (!noteView.resourceId || x.resource_id === noteView.resourceId));
+  const shown = mine.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
   n.list.replaceChildren(...(shown.length
     ? [thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...shown.map(noteRow)]
     : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
@@ -2113,7 +2116,6 @@ function renderResources() {
     h("div", { class: "hero-top" },
       h("button", { type: "button", class: "btn small", onClick: () => { resourcePageId = null; renderResources(); } }, "← Alle Ressourcen"),
       h("div", { class: "right" },
-        h("button", { type: "button", class: "btn small", onClick: () => { noteView = { areaId: null, resourceId: res.id }; setPage("notes"); render(); } }, "Notizen-Liste"),
         h("button", { type: "button", class: "btn small", onClick: () => openResourceDialog(res) }, "Bearbeiten"))),
     h("h2", { class: "hero-name" }, h("span", { class: "dot" }), "◆ " + res.name + (res.archived_at ? " (archiviert)" : "")),
     res.description ? h("p", { class: "hero-desc" }, res.description) : null,
@@ -2362,7 +2364,7 @@ function taskKpis() {
     kpiTile("Heute fällig", count.today, count.today ? "" : "Nichts für heute", "bk-today", () => goTasks({ type: "bucket", bucket: "today" })),
     kpiTile("Überfällig", count.overdue, count.overdue ? "Hier zuerst ansehen" : "Alles im Plan", "bk-overdue" + (count.overdue ? " alert" : ""), () => goTasks({ type: "bucket", bucket: "overdue" })),
     kpiTile("Diese Woche", count.week, "bis Sonntag", "bk-week", () => goTasks({ type: "bucket", bucket: "week" })),
-    kpiTile("Offen gesamt", openTasks.length, `${notes.length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
+    kpiTile("Offen gesamt", openTasks.length, `${areaNotes().length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
 }
 
 // Area-Karte (Übersicht und Areas-Seite)
@@ -2453,7 +2455,7 @@ function renderDash() {
     urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]), ...urgent.map(taskRow))
       : h("p", { class: "hint dash-empty" }, "Nichts Dringendes. 🎉"),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
-  const latest = [...notes].sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
+  const latest = areaNotes().sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
   const notesCard = dashCard("Neueste Notizen",
     latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...latest.map(noteRow))
       : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
@@ -2470,7 +2472,7 @@ function renderTabs() {
   const nav = [
     ["dash", "▦", "Übersicht", 0],
     ["tasks", "✓", "Aufgaben", openTasks.length],
-    ["notes", "✎", "Notizen", notes.length],
+    ["notes", "✎", "Notizen", areaNotes().length],
     FEATURES.projects && ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
     ["areas", "◎", "Areas", areas.length],
     FEATURES.resources && ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
