@@ -516,3 +516,14 @@ div.kpi:hover { transform: none; box-shadow: none; }
   .list.t-tasks { --cols: 40px minmax(0, 2fr) 190px 170px 140px minmax(150px, 1fr); }
   .list.t-notes { --cols: 40px minmax(0, 2.4fr) 190px minmax(140px, 1fr) 110px; }
 }
+
+/* Auswahl-Pillen der Ansichten: größer, Area-Pillen in der Farbe ihrer Area */
+.filters { gap: 8px; padding-bottom: 12px; }
+.filters .chip { min-height: 44px; padding: 0 18px; font-size: 1rem; gap: 8px; border-width: 1.5px; transition: transform .12s, box-shadow .12s, filter .12s; }
+.filters .chip:hover { transform: translateY(-1px); box-shadow: var(--shadow); }
+.filters .chip.ac { background: var(--ac-bg); color: var(--ac-fg); border-color: var(--ac-dot); font-weight: 500; }
+.filters .chip.ac:hover { background: var(--ac-bg); filter: brightness(1.06); }
+.filters .chip.ac::before { width: 11px; height: 11px; }
+.filters .chip.ac[aria-pressed="true"] { background: var(--ac-dot); border-color: var(--ac-dot); color: #fff; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.filters .chip.ac[aria-pressed="true"]::before { background: #fff; }
+.filters .chip .count { font-size: .9em; font-weight: 600; opacity: .75; }
