@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "17";
+const APP_VERSION = "18";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -170,6 +170,15 @@ const isSearching = () => searchQuery.length >= 2;
 try { const p = localStorage.getItem("page"); if (p === "notes" || p === "areas" || (p === "projects" && FEATURES.projects) || (p === "resources" && FEATURES.resources)) page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
+// Jede Area hat eine feste Farbe aus einer Palette von 10. Die Reihenfolge richtet sich nach dem Anlegen der Area,
+// darum ändert sich eine Farbe nicht, wenn eine neue Area dazukommt (CSS: .ac-0 bis .ac-9).
+const AREA_COLORS = 10;
+function areaColor(id) {
+  const order = [...areas].sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")) || a.id.localeCompare(b.id));
+  const i = order.findIndex((a) => a.id === id);
+  return i < 0 ? "" : " ac ac-" + (i % AREA_COLORS);
+}
+const areaBadge = (id) => h("span", { class: "badge" + areaColor(id) }, areaName(id));
 const openCount = (pred) => openTasks.filter(pred).length;
 
 function compareOpen(a, b) {
@@ -483,7 +492,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
 
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
-      type: "button", class: "chip", "aria-pressed": String(s.areaId === a.id),
+      type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
       onClick: choose(() => { s.areaId = a.id; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; }, areaBox, i),
     }, a.name)));
 
@@ -573,13 +582,13 @@ function renderTasks() {
     { key: "open", label: "Offen", count: openTasks.length, active: view.type === "open", go: { type: "open" } },
     { key: "today", label: "Heute", count: openCount((t) => t.due_date && t.due_date <= today), active: view.type === "today", go: { type: "today" } },
     ...areas.map((a) => ({
-      key: a.id, label: a.name, count: openCount((t) => t.area_id === a.id),
+      key: a.id, ac: areaColor(a.id), label: a.name, count: openCount((t) => t.area_id === a.id),
       active: view.type === "area" && view.areaId === a.id, go: { type: "area", areaId: a.id },
     })),
     { key: "done", label: "Erledigt", count: null, active: view.type === "done", go: { type: "done" } },
   ];
   ui.filters.replaceChildren(...chips.map((c) => h("button", {
-    type: "button", class: "chip", "aria-pressed": String(c.active),
+    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(c.active),
     onClick: () => { view = c.go; render(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
 
@@ -647,7 +656,7 @@ function taskRow(task) {
       h("span", { class: "title" }, task.title),
       task.details ? h("span", { class: "excerpt" }, task.details.replace(/\s+/g, " ").slice(0, 160)) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(task.area_id)), projectBadge(task.project_id)),
+      h("span", { class: "cell area" }, areaBadge(task.area_id), projectBadge(task.project_id)),
       h("span", { class: "cell due" }, task.due_date
         ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)) : null),
       h("span", { class: "cell prio" }, task.priority > 0
@@ -1391,7 +1400,7 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
   function paint() {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
-      type: "button", class: "chip", "aria-pressed": String(s.areaId === a.id),
+      type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
       onClick: (e) => {
         s.areaId = a.id;
         if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null;
@@ -1440,7 +1449,7 @@ function noteRow(note) {
       h("span", { class: "title" }, title || "(leer)"),
       excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id)), projectBadge(note.project_id), resourceBadge(note.resource_id)),
+      h("span", { class: "cell area" }, areaBadge(note.area_id), projectBadge(note.project_id), resourceBadge(note.resource_id)),
       h("span", { class: "cell tags" }, ...tagNodes),
       h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
@@ -1601,10 +1610,10 @@ function renderNotes() {
 
   const chips = [
     { id: null, label: "Alle", count: notes.length },
-    ...areas.map((a) => ({ id: a.id, label: a.name, count: notes.filter((x) => x.area_id === a.id).length })),
+    ...areas.map((a) => ({ id: a.id, ac: areaColor(a.id), label: a.name, count: notes.filter((x) => x.area_id === a.id).length })),
   ];
   n.filters.replaceChildren(...chips.map((c) => h("button", {
-    type: "button", class: "chip", "aria-pressed": String(noteView.areaId === c.id),
+    type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.id),
     onClick: () => { noteView.areaId = c.id; renderNotes(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
 
@@ -1682,7 +1691,7 @@ function projectFields(init, { onChange, onSubmit, full = false, lockArea = fals
   function paint() {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
     areaBox.replaceChildren(...areas.map((a, i) => h("button", {
-      type: "button", class: "chip", disabled: lockArea && s.areaId !== a.id, "aria-pressed": String(s.areaId === a.id),
+      type: "button", class: "chip" + areaColor(a.id), disabled: lockArea && s.areaId !== a.id, "aria-pressed": String(s.areaId === a.id),
       onClick: (e) => {
         s.areaId = a.id;
         paint();
@@ -1819,7 +1828,7 @@ function projectRow(p) {
       h("span", { class: "title" }, p.name),
       p.goal ? h("span", { class: "excerpt" }, p.goal) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(p.area_id))),
+      h("span", { class: "cell area" }, areaBadge(p.area_id)),
       h("span", { class: "cell due" }, p.due_date
         ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(p.due_date)) : null),
       h("span", { class: "cell when" }, counts)));
@@ -2061,7 +2070,7 @@ function renderAreas() {
       const nProj = FEATURES.projects ? projects.filter((p) => p.area_id === a.id && !p.archived_at).length : 0;
       const nNotes = notes.filter((x) => x.area_id === a.id).length;
       return h("li", { class: "row area-item" },
-        h("span", { class: "proj-ico", "aria-hidden": "true" }, "◎"),
+        h("span", { class: "proj-ico" + areaColor(a.id), "aria-hidden": "true" }, "◎"),
         h("button", { type: "button", class: "name", onClick: () => { areaPageId = a.id; renderAreas(); window.scrollTo({ top: 0 }); } },
           h("span", { class: "title" }, a.name)),
         h("div", { class: "cells" },
@@ -2161,7 +2170,7 @@ function resultRow(r) {
   const isTask = r.kind === "task";
   const meta = [
     h("span", { class: "badge kind" }, isTask ? "Aufgabe" : "Notiz"),
-    h("span", { class: "badge" }, areaName(r.area_id)),
+    areaBadge(r.area_id),
   ];
   if (isTask && r.status === "done") meta.push(h("span", { class: "badge" }, "Erledigt"));
   if (isTask && r.status === "open" && r.due_date) meta.push(h("span", { class: "badge" }, dueLabel(r.due_date)));
