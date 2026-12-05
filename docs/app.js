@@ -6,13 +6,13 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "10";
+const APP_VERSION = "11";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
 const TASK_COLS = "id, area_id, project_id, title, status, due_date, priority, completed_at, created_at, updated_at";
-const NOTE_COLS = "id, area_id, project_id, body, pinned_at, created_at, updated_at";
+const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
 const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id), attachments(id, file_name, mime_type, size_bytes, storage_path)";
@@ -27,6 +27,9 @@ const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
 
 // Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
 const PROJECT_COLS = "id, area_id, name, goal, due_date, folder, archived_at, created_at, updated_at";
+
+// Ressourcen (PARA): Wissenssammlungen ohne Area; archiviert = archived_at gesetzt.
+const RESOURCE_COLS = "id, name, description, folder, archived_at, created_at, updated_at";
 
 const PRIORITIES = [
   { value: 0, label: "Normal" },
@@ -125,7 +128,7 @@ let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
 // Notizen
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
-let page = "tasks";               // tasks | notes | projects
+let page = "tasks";               // tasks | notes | projects | resources
 let noteView = { areaId: null };  // null = alle Areas
 
 // Projekte
@@ -135,6 +138,13 @@ let projectView = { archived: false };
 const sortProjects = () => projects.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
 const projectName = (id) => projects.find((p) => p.id === id)?.name;
 const projectOf = (id) => projects.find((p) => p.id === id);
+
+// Ressourcen
+let resources = [];               // nach Name sortiert
+let resourcesError = null;
+let resourceView = { archived: false };
+const sortResources = () => resources.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
+const resourceOf = (id) => resources.find((r) => r.id === id);
 
 // Tags
 let tags = [];                    // [{ id, name }], nach Name sortiert
@@ -149,7 +159,7 @@ let searchPending = false;
 let searchSeq = 0;
 let searchTimer;
 const isSearching = () => searchQuery.length >= 2;
-try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects") page = p; } catch { /* ohne Speicher weiter */ }
+try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects" || p === "resources") page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
 const openCount = (pred) => openTasks.filter(pred).length;
@@ -191,13 +201,14 @@ function applyTask(row) {
 
 // ---------- Daten laden und speichern ----------
 async function load() {
-  const [a, o, d, nt, tg, pr] = await Promise.all([
+  const [a, o, d, nt, tg, pr, rs] = await Promise.all([
     sb.from("areas").select("*").order("sort_order").order("name"),
     sb.from("tasks").select(TASK_SEL).eq("status", "open"),
     sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
     sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
     sb.from("tags").select("id, name"),
     sb.from("projects").select(PROJECT_COLS),
+    sb.from("resources").select(RESOURCE_COLS),
   ]);
   const err = a.error || o.error || d.error;
   if (err) {
@@ -216,6 +227,9 @@ async function load() {
   projectsError = pr.error ? pr.error.message : null;
   projects = pr.error ? [] : pr.data;
   sortProjects();
+  resourcesError = rs.error ? rs.error.message : null;
+  resources = rs.error ? [] : rs.data;
+  sortResources();
   if (view.type === "area" && !areas.some((x) => x.id === view.areaId)) view = { type: "open", areaId: null };
   render();
 }
@@ -403,6 +417,26 @@ function projectPicker(s, onChange, repaintAll) {
   return { el, paint };
 }
 
+// Auswahl "Ressource (optional)" für Notizen. Unabhängig von der Area; ohne Ressourcen unsichtbar.
+function resourcePicker(s, onChange) {
+  const sel = h("select", {
+    class: "field", "aria-label": "Ressource",
+    onChange: () => { s.resourceId = sel.value || null; onChange?.(); },
+  });
+  const el = fgroup("Ressource (optional)", sel);
+  function paint() {
+    if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
+    el.hidden = !resources.length;
+    sel.replaceChildren(
+      h("option", { value: "" }, "Keine Ressource"),
+      ...resources.filter((r) => !r.archived_at || r.id === s.resourceId)
+        .map((r) => h("option", { value: r.id }, r.name + (r.archived_at ? " · archiviert" : ""))));
+    sel.value = s.resourceId ?? "";
+  }
+  paint();
+  return { el, paint };
+}
+
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
 function taskFields(init, { onChange, onSubmit }) {
   const s = {
@@ -507,6 +541,7 @@ function render() {
   renderTasks();
   renderNotes();
   renderProjects();
+  renderResources();
   if (isSearching()) runSearch(); // Trefferliste nach Änderungen auffrischen
   linkPainters.forEach((paint) => paint()); // offene Verknüpfungslisten in Dialogen auffrischen
 }
@@ -552,6 +587,7 @@ function renderTasks() {
 }
 
 // Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
+const resourceBadge = (id) => (resourceOf(id) ? h("span", { class: "badge resource", title: "Ressource" }, "📁 " + resourceOf(id).name) : null);
 const projectBadge = (id) => (projectName(id) ? h("span", { class: "badge project", title: "Projekt" }, "▸ " + projectName(id)) : null);
 
 // Tag-Etikett in Listen: Antippen sucht nach allem mit diesem Tag. Es ist ein span (kein button), weil es in einem button steht.
@@ -1319,7 +1355,7 @@ function noteToolbar(ta) {
 
 // Eingabefelder für eine Notiz: Werkzeugleiste, Textfeld, Area (Pflicht)
 function noteFields(init, { onChange, onSubmit, rows = 4 }) {
-  const s = { areaId: init.area_id ?? null, projectId: init.project_id ?? null };
+  const s = { areaId: init.area_id ?? null, projectId: init.project_id ?? null, resourceId: init.resource_id ?? null };
   const ta = h("textarea", {
     class: "text-input note-input", rows, placeholder: "Notiz …", maxlength: 20000, "aria-label": "Notiztext",
     onInput: () => { autosize(ta); onChange?.(); },
@@ -1347,20 +1383,22 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
     }, a.name)));
     picker?.repaint();
     projPick?.paint();
+    resPick?.paint();
   }
   const picker = tagPicker(init.tag_ids, onChange);
   const projPick = projectPicker(s, onChange, () => paint());
+  const resPick = resourcePicker(s, onChange);
   paint();
   requestAnimationFrame(() => autosize(ta));
 
   return {
     el: h("div", { class: "fields" }, toolbar, ta,
       h("div", { class: "fgrid" },
-        fgroup("Area (Pflicht)", areaBox), projPick.el,
+        fgroup("Area (Pflicht)", areaBox), projPick.el, resPick.el,
         fgroup("Tags", picker.el))),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!s.areaId,
-    values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId }),
+    values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId, resource_id: s.resourceId }),
     tagSel: () => picker.selection(),
   };
 }
@@ -1382,7 +1420,7 @@ function noteRow(note) {
       h("span", { class: "title" }, title || "(leer)"),
       excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id)), projectBadge(note.project_id)),
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id)), projectBadge(note.project_id), resourceBadge(note.resource_id)),
       h("span", { class: "cell tags" }, ...tagNodes),
       h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
@@ -1784,6 +1822,194 @@ function renderProjects() {
     : [h("li", { class: "empty" }, projectView.archived ? "Noch nichts archiviert." : "Noch keine Projekte.")]));
 }
 
+// ---------- Ressourcen ----------
+async function createResource(values) {
+  const { data, error } = await sb.from("resources").insert(values).select(RESOURCE_COLS).single();
+  if (error) throw error;
+  resources.push(data);
+  sortResources();
+  render();
+  return data;
+}
+
+async function updateResource(id, patch) {
+  const { data, error } = await sb.from("resources").update(patch).eq("id", id).select(RESOURCE_COLS).single();
+  if (error) throw error;
+  resources = resources.map((r) => (r.id === id ? data : r));
+  sortResources();
+  render();
+}
+
+// Notizen bleiben erhalten, nur die Zuordnung entfällt (macht die Datenbank).
+async function deleteResource(id) {
+  const { error } = await sb.from("resources").delete().eq("id", id);
+  if (error) throw error;
+  resources = resources.filter((r) => r.id !== id);
+  for (const n of notes) if (n.resource_id === id) n.resource_id = null;
+  render();
+}
+
+// Eingabefelder für eine Ressource. Kurz (Formular): nur der Name. Voll (Dialog): zusätzlich Beschreibung und Finder-Ordner.
+function resourceFields(init, { onChange, onSubmit, full = false }) {
+  const name = h("input", {
+    type: "text", class: "text-input", placeholder: "Neue Ressource, z. B. Design-Trends …", value: init.name ?? "",
+    maxlength: 120, enterkeyhint: "done", autocomplete: "off", "aria-label": "Name der Ressource",
+    onInput: () => onChange?.(),
+    onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); onSubmit?.(); } },
+  });
+  const desc = h("input", { type: "text", class: "field", value: init.description ?? "", maxlength: 500, placeholder: "Worum geht es?", "aria-label": "Beschreibung" });
+  const folder = h("input", {
+    type: "text", class: "field", value: init.folder ?? "", maxlength: 500, placeholder: "~/03 Ressourcen/Design-Trends", "aria-label": "Finder-Ordner",
+    autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+  });
+  const copyBtn = h("button", {
+    type: "button", class: "btn small",
+    onClick: async () => {
+      const v = folder.value.trim();
+      if (!v) { toast("Noch kein Pfad eingetragen.", true); return; }
+      try { await navigator.clipboard.writeText(v); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
+    },
+  }, "Pfad kopieren");
+  const groups = full ? [
+    fgroup("Beschreibung", desc),
+    fgroup("Finder-Ordner (optional)", h("div", {},
+      h("div", { class: "area-row" }, folder, copyBtn),
+      h("p", { class: "hint" }, "Der Pfad dient der Orientierung. Die App kann den Ordner nicht selbst öffnen."))),
+  ] : [];
+  return {
+    el: h("div", { class: "fields" }, name, groups.length ? h("div", { class: "fgrid" }, ...groups) : null),
+    input: name,
+    isValid: () => name.value.trim() !== "",
+    values: () => (full
+      ? { name: name.value.trim(), description: desc.value.trim() || null, folder: folder.value.trim() || null }
+      : { name: name.value.trim() }),
+  };
+}
+
+function openResourceDialog(start) {
+  const resource = () => resourceOf(start.id) ?? start;
+  const dlg = h("dialog");
+  const fields = resourceFields(start, { full: true, onChange: updateSave, onSubmit: save });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
+  function updateSave() { saveBtn.disabled = !fields.isValid(); }
+
+  async function save() {
+    if (!fields.isValid()) return;
+    saveBtn.disabled = true;
+    try {
+      await updateResource(start.id, fields.values());
+      dlg.close();
+    } catch (e) {
+      toast("Nicht gespeichert: " + e.message, true);
+      updateSave();
+    }
+  }
+
+  const archived = !!resource().archived_at;
+  const archiveBtn = h("button", {
+    type: "button", class: "btn",
+    onClick: async () => {
+      try {
+        await updateResource(start.id, { archived_at: archived ? null : new Date().toISOString() });
+        toast(archived ? "Wiederhergestellt" : "Archiviert");
+        dlg.close();
+      } catch (e) { toast("Nicht geändert: " + e.message, true); }
+    },
+  }, archived ? "Wiederherstellen" : "Archivieren");
+  const del = confirmButton("Löschen", "Wirklich löschen?", async () => {
+    try { await deleteResource(start.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
+  });
+
+  // Notizen dieser Ressource (aktualisiert sich, wenn man darin etwas ändert).
+  const items = h("div", { class: "links" });
+  function paintItems() {
+    const ns = notes.filter((n) => n.resource_id === start.id);
+    items.replaceChildren(
+      h("span", { class: "label" }, "Notizen"),
+      ...(ns.length ? ns.map((n) => h("div", { class: "link-row" },
+        h("button", { type: "button", class: "link-open", onClick: () => openNoteDialog(n) },
+          h("span", { class: "title" }, noteTexts(n.body).title || "(leer)"), h("span", { class: "hint" }, areaName(n.area_id) + " · " + shortWhen(n.updated_at)))))
+        : [h("p", { class: "hint" }, "Noch keine Notizen. Wähle beim Schreiben einer Notiz diese Ressource aus.")]));
+  }
+  linkPainters.add(paintItems);
+  dlg.addEventListener("close", () => linkPainters.delete(paintItems));
+  paintItems();
+
+  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, archived ? "Ressource (archiviert)" : "Ressource"),
+    fields.el, items,
+    h("div", { class: "row-actions" }, del,
+      h("div", { class: "right" }, archiveBtn,
+        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
+  showDialog(dlg, { focusDialog: true });
+  updateSave();
+}
+
+// Seite "Ressourcen": Formular, Reiter Aktiv/Archiv, Liste
+function buildResourcesPage() {
+  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Ressource anlegen");
+  const hint = () => h("span", { class: "hint" }, "Beschreibung und Ordner trägst du danach ein.");
+  let fields = resourceFields({}, { onChange: updateSave, onSubmit: saveNew });
+
+  function updateSave() { saveBtn.disabled = !fields.isValid(); }
+  async function saveNew() {
+    if (!fields.isValid()) return;
+    saveBtn.disabled = true;
+    try {
+      await createResource(fields.values());
+      fields = resourceFields({}, { onChange: updateSave, onSubmit: saveNew });
+      form.replaceChildren(fields.el, h("div", { class: "actions" }, hint(), saveBtn));
+      fields.input.focus();
+      toast("Gespeichert");
+    } catch (e) {
+      toast("Nicht gespeichert: " + e.message, true);
+    }
+    updateSave();
+  }
+  form.append(fields.el, h("div", { class: "actions" }, hint(), saveBtn));
+
+  const filters = h("nav", { class: "filters", "aria-label": "Ressourcen" });
+  const list = h("ul", { class: "list t-resources" });
+  updateSave();
+  return { el: h("section", {}, form, filters, list), form, filters, list, updateSave };
+}
+
+function resourceRow(r) {
+  const nNotes = notes.filter((n) => n.resource_id === r.id).length;
+  return h("li", { class: "row resource-row" },
+    h("span", { class: "proj-ico", "aria-hidden": "true" }, "◆"),
+    h("button", { type: "button", class: "name", onClick: () => openResourceDialog(r) },
+      h("span", { class: "title" }, r.name),
+      r.description ? h("span", { class: "excerpt" }, r.description) : null),
+    h("div", { class: "cells" },
+      h("span", { class: "cell when" }, nNotes ? `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}` : "")));
+}
+
+function renderResources() {
+  const n = ui.resources;
+  if (!n) return;
+  n.form.hidden = !!resourcesError;
+  n.updateSave();
+
+  if (resourcesError) {
+    n.filters.replaceChildren();
+    n.list.replaceChildren(h("li", { class: "empty" }, "Ressourcen sind noch nicht eingerichtet: " + resourcesError));
+    return;
+  }
+  const active = resources.filter((r) => !r.archived_at);
+  const archived = resources.filter((r) => r.archived_at);
+  n.filters.replaceChildren(...[[false, "Aktiv", active.length], [true, "Archiv", archived.length]].map(([isArchive, label, count]) => h("button", {
+    type: "button", class: "chip", "aria-pressed": String(resourceView.archived === isArchive),
+    onClick: () => { resourceView.archived = isArchive; renderResources(); },
+  }, label, count ? h("span", { class: "count" }, String(count)) : null)));
+
+  const shown = resourceView.archived ? archived : active;
+  n.list.replaceChildren(...(shown.length
+    ? [thead(["", "Name", "Inhalt"]), ...shown.map(resourceRow)]
+    : [h("li", { class: "empty" }, resourceView.archived ? "Noch nichts archiviert." : "Noch keine Ressourcen.")]));
+}
+
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
 // Die Datenbank-Funktion search_all liefert Treffer; Fundstellen sind mit «…» markiert.
 function buildSearch() {
@@ -1901,6 +2127,7 @@ function renderTabs() {
     ["tasks", "✓", "Aufgaben", openTasks.length],
     ["notes", "✎", "Notizen", notes.length],
     ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
+    ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
   ];
   ui.tabs.replaceChildren(...nav.map(([key, icon, label, count]) => h("button", {
     type: "button", role: "tab", class: "seg-btn", "aria-selected": String(page === key),
@@ -1912,6 +2139,7 @@ function renderTabs() {
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
   ui.projectsPage.hidden = isSearching() || page !== "projects";
+  ui.resourcesPage.hidden = isSearching() || page !== "resources";
   renderSearch();
 }
 
@@ -1957,11 +2185,13 @@ function showApp() {
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
     notes: buildNotesPage(),
     projects: buildProjectsPage(),
+    resources: buildResourcesPage(),
     search: buildSearch(),
   };
   ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
   ui.notesPage = ui.notes.el;
   ui.projectsPage = ui.projects.el;
+  ui.resourcesPage = ui.resources.el;
 
   // Seitenleiste (auf dem Handy oben) und Inhalt
   root.replaceChildren(h("div", { class: "layout" },
@@ -1976,7 +2206,7 @@ function showApp() {
       ui.tabs),
     h("main", { class: "main" },
       h("header", { class: "page-head" }, ui.title),
-      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.search.page)));
+      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.resourcesPage, ui.search.page)));
   renderTabs();
 
   updateSave();
@@ -1986,7 +2216,7 @@ function showApp() {
 // ---------- Anmeldung ----------
 function showLogin() {
   appMounted = false;
-  areas = []; openTasks = []; doneTasks = []; notes = []; tags = []; projects = [];
+  areas = []; openTasks = []; doneTasks = []; notes = []; tags = []; projects = []; resources = [];
   clearSearch();
   const err = h("p", { class: "error", role: "alert" });
   const email = h("input", { type: "email", class: "field", required: true, autocomplete: "username", placeholder: "E-Mail", "aria-label": "E-Mail" });

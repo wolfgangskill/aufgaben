@@ -11,6 +11,7 @@ Persönliche Aufgabenliste und Notizen als Web-App (PWA). Jede Aufgabe und jede 
 - `supabase/06_links.sql` – Verknüpfung zwischen Notizen und Aufgaben.
 - `supabase/07_attachments.sql` – Anhänge und Bilder bei Notizen (privater Speicher, 20 MB je Datei).
 - `supabase/08_projects.sql` – Projekte (PARA) mit Archiv; Aufgaben und Notizen können einem Projekt zugeordnet werden.
+- `supabase/09_resources.sql` – Ressourcen (PARA) mit Archiv, ohne Area; Notizen können einer Ressource zugeordnet werden.
 - `supabase/functions/capture/` – kleine Funktion für die Schnellerfassung (Kurzbefehle).
 
 Die Daten liegen in einer privaten Supabase-Datenbank hinter einer Anmeldung.
