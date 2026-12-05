@@ -6,12 +6,12 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
-const TASK_COLS = "id, area_id, project_id, title, status, due_date, priority, completed_at, created_at, updated_at";
+const TASK_COLS = "id, area_id, project_id, title, details, status, due_date, priority, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
@@ -445,7 +445,7 @@ function resourcePicker(s, onChange) {
 }
 
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
-function taskFields(init, { onChange, onSubmit }) {
+function taskFields(init, { onChange, onSubmit, withDetails = false }) {
   const s = {
     areaId: init.area_id ?? null,
     projectId: init.project_id ?? null,
@@ -458,6 +458,13 @@ function taskFields(init, { onChange, onSubmit }) {
     onInput: () => onChange?.(),
     onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); onSubmit?.(); } },
   });
+  // Details (mehrzeiliger Text) gibt es nur im Bearbeiten-Fenster, damit das schnelle Formular schlank bleibt.
+  const details = withDetails ? h("textarea", {
+    class: "text-input note-input", rows: 3, maxlength: 5000, placeholder: "Weitere Informationen …", "aria-label": "Details",
+    onInput: () => { autosize(details); onChange?.(); },
+    onKeydown: (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit?.(); } },
+  }) : null;
+  if (details) { details.value = init.details ?? ""; requestAnimationFrame(() => autosize(details)); }
   const areaBox = h("div", { class: "chips", role: "group", "aria-label": "Area" });
   const dueBox = h("div", { class: "chips", role: "group", "aria-label": "Fällig" });
   const prioBox = h("div", { class: "chips", role: "group", "aria-label": "Dringlichkeit" });
@@ -509,13 +516,17 @@ function taskFields(init, { onChange, onSubmit }) {
   const group = fgroup;
   const el = h("div", { class: "fields" },
     input,
+    details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
     h("div", { class: "fgrid" },
       group("Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), group("Tags", picker.el)));
 
   return {
     el, input, repaint: paint,
     isValid: () => input.value.trim() !== "" && !!s.areaId,
-    values: () => ({ title: input.value.trim(), area_id: s.areaId, project_id: s.projectId, due_date: s.due, priority: s.priority }),
+    values: () => ({
+      title: input.value.trim(), area_id: s.areaId, project_id: s.projectId, due_date: s.due, priority: s.priority,
+      ...(details ? { details: details.value.trim() || null } : {}),
+    }),
     tagSel: () => picker.selection(),
   };
 }
@@ -624,6 +635,7 @@ function taskRow(task) {
   const overdue = task.status === "open" && task.due_date && task.due_date < iso(startOfToday());
   const tagNodes = (task.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
   if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
+  if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
 
   return h("li", { class: `row task prio-${task.priority}` + (task.status === "done" ? " done" : "") },
     h("button", {
@@ -632,7 +644,8 @@ function taskRow(task) {
       onClick: () => toggleDone(task),
     }, CHECK_SVG()),
     h("button", { type: "button", class: "name", onClick: () => openEditDialog(task) },
-      h("span", { class: "title" }, task.title)),
+      h("span", { class: "title" }, task.title),
+      task.details ? h("span", { class: "excerpt" }, task.details.replace(/\s+/g, " ").slice(0, 160)) : null),
     h("div", { class: "cells" },
       h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(task.area_id)), projectBadge(task.project_id)),
       h("span", { class: "cell due" }, task.due_date
@@ -900,7 +913,7 @@ function attachmentSection(noteId) {
 // ---------- Dialog: Aufgabe bearbeiten ----------
 function openEditDialog(task) {
   const dlg = h("dialog");
-  const fields = taskFields(task, { onChange: updateSave, onSubmit: save });
+  const fields = taskFields(task, { onChange: updateSave, onSubmit: save, withDetails: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
 
@@ -2157,8 +2170,8 @@ function resultRow(r) {
   const snippet = snippetNodes(r.snippet, searchQuery);
   return h("li", { class: "note" },
     h("button", { type: "button", class: "body", onClick: () => openResult(r) },
-      isTask ? h("span", { class: "title" }, ...snippet) : h("span", { class: "title" }, noteTexts(r.head).title || "(leer)"),
-      isTask ? null : h("span", { class: "excerpt" }, ...snippet),
+      isTask && !r.in_details ? h("span", { class: "title" }, ...snippet) : h("span", { class: "title" }, isTask ? r.head : (noteTexts(r.head).title || "(leer)")),
+      isTask && !r.in_details ? null : h("span", { class: "excerpt" }, ...snippet),
       h("span", { class: "meta" }, meta)));
 }
 
