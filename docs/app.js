@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "20";
+const APP_VERSION = "21";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -128,7 +128,6 @@ let doneTasks = [];
 let view = { type: "open", areaId: null }; // open | today | done | area | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
 let ui = {};          // Verweise auf Bereiche der Oberfläche
-let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
 
 // Notizen
 let notes = [];
@@ -606,9 +605,7 @@ function renderTasks() {
 
   // Formular nur zeigen, wenn es Areas gibt
   const hasAreas = areas.length > 0;
-  ui.addCard.hidden = !hasAreas;
-  addFields.repaint();
-  ui.updateSave();
+  ui.newTask.hidden = !hasAreas;
 
   // Liste
   const tasks = visibleTasks();
@@ -975,6 +972,39 @@ function openEditDialog(task) {
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
   showDialog(dlg);
   updateSave();
+}
+
+// Neue Aufgabe: ein Fenster mit allen Feldern (gleich wie beim Bearbeiten, ohne Löschen und Verknüpfungen).
+// Ist gerade eine Area gewählt (Ansicht einer Area), steht sie schon darin.
+function openNewTaskDialog() {
+  if (!areas.length) { openAreasDialog(); return; }
+  const dlg = h("dialog");
+  const fields = taskFields({ area_id: view.type === "area" ? view.areaId : null }, { onChange: updateSave, onSubmit: save, withDetails: true });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Hinzufügen");
+  function updateSave() { saveBtn.disabled = !fields.isValid(); }
+
+  async function save() {
+    if (!fields.isValid()) return;
+    saveBtn.disabled = true;
+    try {
+      await createTask(fields.values(), fields.tagSel());
+      dlg.close();
+      toast("Gespeichert");
+    } catch (e) {
+      toast("Nicht gespeichert: " + e.message, true);
+      updateSave();
+    }
+  }
+
+  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, "Neue Aufgabe"),
+    fields.el,
+    h("div", { class: "row-actions" }, h("span"),
+      h("div", { class: "right" },
+        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
+  showDialog(dlg);
+  updateSave();
+  fields.input.focus();
 }
 
 // ---------- Dialog: Tags verwalten (umbenennen, löschen) ----------
@@ -1540,13 +1570,13 @@ function openNoteDialog(note) {
 }
 
 // Seite "Notizen": Formular, Filter nach Area, Liste
-function buildNotesPage() {
-  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
-  const holder = h("div");
+// Neue Notiz: ein Fenster mit allen Feldern; Dateien werden mit der Notiz gespeichert (sie braucht dafür eine Nummer).
+function openNewNoteDialog() {
+  if (!areas.length) { openAreasDialog(); return; }
+  const dlg = h("dialog");
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Notiz speichern");
-  let fields = noteFields({}, { onChange: updateSave, onSubmit: saveNew });
+  const fields = noteFields({ area_id: noteView.areaId }, { onChange: updateSave, onSubmit: save, rows: 6 });
 
-  // Dateien, die erst nach dem Speichern der Notiz hochgeladen werden (die Notiz braucht dafür eine Nummer)
   const pending = [];
   const pendingBox = h("div", { class: "attach" });
   const pickInput = h("input", {
@@ -1569,43 +1599,46 @@ function buildNotesPage() {
   paintPending();
 
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
-  async function saveNew() {
+  async function save() {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
       const note = await createNote(fields.values(), fields.tagSel());
-      fields = noteFields({}, { onChange: updateSave, onSubmit: saveNew });
-      holder.replaceChildren(fields.el);
-      fields.textarea.focus();
+      dlg.close();
       toast("Gespeichert");
-      const files = pending.splice(0);
-      paintPending();
-      for (const f of files) {
+      for (const f of pending.splice(0)) {
         try { await uploadAttachment(note.id, f); } catch (e) { toast("Notiz gespeichert, aber „" + f.name + "“ nicht: " + e.message, true); }
       }
     } catch (e) {
       toast("Nicht gespeichert: " + e.message, true);
+      updateSave();
     }
-    updateSave();
   }
 
-  holder.append(fields.el);
-  form.append(holder, pendingBox, h("div", { class: "actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"), saveBtn));
+  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, "Neue Notiz"),
+    fields.el, pendingBox,
+    h("div", { class: "row-actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"),
+      h("div", { class: "right" },
+        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
+  showDialog(dlg);
+  updateSave();
+  fields.textarea.focus();
+}
 
+function buildNotesPage() {
+  const newBtn = h("button", { type: "button", class: "btn primary big-new", onClick: () => openNewNoteDialog() }, "+ Neue Notiz");
   const filters = h("nav", { class: "filters", "aria-label": "Notizen nach Area" });
   const list = h("ul", { class: "list t-notes" });
   const kpis = h("div");
-  updateSave();
-  return { el: h("section", { class: "page-stack" }, kpis, form, h("section", { class: "card dash-card list-card" }, filters, list)), kpis, form, filters, list, repaint: () => fields.repaint(), updateSave };
+  return { el: h("section", { class: "page-stack" }, kpis, newBtn, h("section", { class: "card dash-card list-card" }, filters, list)), kpis, newBtn, filters, list };
 }
 
 function renderNotes() {
   const n = ui.notes;
   if (!n) return;
   const hasAreas = areas.length > 0;
-  n.form.hidden = !hasAreas || !!notesError;
-  n.repaint();
-  n.updateSave();
+  n.newBtn.hidden = !hasAreas || !!notesError;
 
   if (notesError) {
     n.filters.replaceChildren();
@@ -2316,7 +2349,7 @@ function renderDash() {
   // Kopf
   const head = h("div", { class: "dash-head" },
     h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText)),
-    h("button", { type: "button", class: "btn primary", onClick: () => { goTasks({ type: "open" }); addFields?.input.focus(); } }, "+ Neue Aufgabe"));
+    h("button", { type: "button", class: "btn primary", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"));
 
   const kpis = taskKpis();
 
@@ -2418,34 +2451,10 @@ function setPage(p) {
 // ---------- Hauptansicht ----------
 function showApp() {
   appMounted = true;
-  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
-  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Hinzufügen");
-
-  addFields = taskFields({}, { onChange: updateSave, onSubmit: saveNew });
-  function updateSave() { saveBtn.disabled = !addFields.isValid(); }
-
-  async function saveNew() {
-    if (!addFields.isValid()) return;
-    saveBtn.disabled = true;
-    try {
-      await createTask(addFields.values(), addFields.tagSel());
-      addFields = taskFields({}, { onChange: updateSave, onSubmit: saveNew });
-      form.replaceChildren(addFields.el, h("div", { class: "actions" }, saveBtn));
-      addFields.input.focus();
-      toast("Gespeichert");
-    } catch (e) {
-      toast("Nicht gespeichert: " + e.message, true);
-    }
-    updateSave();
-  }
-
-  form.append(addFields.el, h("div", { class: "actions" }, saveBtn));
-
   ui = {
     filters: h("nav", { class: "filters", "aria-label": "Ansicht" }),
     list: h("ul", { class: "list t-tasks" }),
-    addCard: form,
-    updateSave,
+    newTask: h("button", { type: "button", class: "btn primary big-new", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"),
     title: h("h1", {}, "Übersicht"),
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
     dash: h("div", { class: "dash" }),
@@ -2457,7 +2466,7 @@ function showApp() {
   };
   ui.dashPage = ui.dash;
   ui.taskKpis = h("div");
-  ui.tasksPage = h("section", { class: "page-stack" }, ui.taskKpis, form, h("section", { class: "card dash-card list-card" }, ui.filters, ui.list));
+  ui.tasksPage = h("section", { class: "page-stack" }, ui.taskKpis, ui.newTask, h("section", { class: "card dash-card list-card" }, ui.filters, ui.list));
   ui.notesPage = ui.notes.el;
   ui.projectsPage = ui.projects.el;
   ui.areasPage = ui.areas.el;
@@ -2478,7 +2487,6 @@ function showApp() {
       ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page)));
   renderTabs();
 
-  updateSave();
   load();
 }
 

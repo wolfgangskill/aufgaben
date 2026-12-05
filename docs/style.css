@@ -505,3 +505,14 @@ div.kpi:hover { transform: none; box-shadow: none; }
 .hero-name .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--ac-dot); flex: none; }
 .hero-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-size: .95rem; }
 .hero-stats strong { font-size: 1.4rem; }
+
+/* Großer Knopf "Neue Aufgabe" / "Neue Notiz" */
+.big-new { width: 100%; min-height: 56px; font-size: 1.1rem; font-weight: 600; border-radius: var(--radius); box-shadow: var(--shadow); }
+.big-new[hidden] { display: none; }
+
+/* Area-Etikett in der Tabelle: lange Namen werden gekürzt statt über die nächste Spalte zu laufen */
+.cell.area .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 900px) {
+  .list.t-tasks { --cols: 40px minmax(0, 2fr) 190px 170px 140px minmax(150px, 1fr); }
+  .list.t-notes { --cols: 40px minmax(0, 2.4fr) 190px minmax(140px, 1fr) 110px; }
+}
