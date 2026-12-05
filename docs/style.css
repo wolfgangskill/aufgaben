@@ -180,15 +180,16 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .tagchip { min-height: 30px; padding: 0 10px; font-size: .9rem; }
 .tag-input { flex: 1 1 140px; min-width: 120px; min-height: 30px; padding: 0 12px; border-radius: 999px; border: 1px dashed var(--border-strong); background: transparent; }
 
-/* ---------- Ansichten als Reiter (Notion-Stil) ---------- */
-.filters { display: flex; gap: 2px; overflow-x: auto; margin: 0 0 6px; border-bottom: 1px solid var(--border); scrollbar-width: none; }
+/* ---------- Ansichten als Auswahl-Pillen (Dashboard-Stil) ---------- */
+.filters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; margin: 0; scrollbar-width: none; }
 .filters::-webkit-scrollbar { display: none; }
-.filters .chip {
-  flex: 0 0 auto; border: 0; border-radius: 6px 6px 0 0; background: none; color: var(--muted);
-  min-height: 38px; padding: 0 12px; box-shadow: inset 0 -2px 0 transparent;
-}
+@media (min-width: 900px) { .filters { flex-wrap: wrap; overflow: visible; } }
+.filters .chip { flex: 0 0 auto; min-height: 34px; padding: 0 12px; background: var(--surface); }
 .filters .chip:hover { background: var(--hover); }
-.filters .chip[aria-pressed="true"] { background: none; color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--text); }
+.filters .chip[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
+.filters .chip.ac[aria-pressed="true"] { background: var(--ac-dot); border-color: var(--ac-dot); color: #fff; }
+.filters .chip.ac[aria-pressed="true"]::before { background: #fff; }
+.filters .chip[aria-pressed="true"] .count { opacity: .85; }
 
 /* ---------- Formular "Neu" ---------- */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
@@ -391,7 +392,6 @@ select.field { appearance: auto; }
 .badge.ac, .cell.area .badge.ac { background: var(--ac-bg); color: var(--ac-fg); }
 .chip.ac::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ac-dot); flex: none; }
 .chip.ac[aria-pressed="true"] { background: var(--ac-bg); color: var(--ac-fg); }
-.filters .chip.ac[aria-pressed="true"] { background: none; color: var(--text); }
 .proj-ico.ac { color: var(--ac-dot); }
 
 /* ---------- Übersicht (Dashboard) ---------- */
@@ -479,3 +479,29 @@ select.field { appearance: auto; }
   .seg-btn .count { margin-left: 0; font-size: .75em; }
 }
 @media (max-width: 480px) { .seg-btn .nav-icon { display: none; } }
+
+/* ---------- Seiten im Dashboard-Stil (Aufgaben, Notizen, Areas) ---------- */
+.page-stack { display: grid; gap: 14px; min-width: 0; }
+.page-stack > .add { margin: 0; }
+.list-card { padding: 12px 14px 8px; }
+.list-card .list, .dash-card .list { margin: 0; }
+div.kpi:hover { transform: none; box-shadow: none; }
+
+/* Zeilen: farbiger Streifen der Area, sanftes Hervorheben */
+.list .row { border-bottom: 1px solid var(--border); }
+.row.ac { box-shadow: inset 4px 0 0 var(--ac-dot); padding-left: 10px; }
+.row.ac:hover { background: var(--ac-bg); }
+.row.ac.done { box-shadow: inset 4px 0 0 var(--border-strong); }
+.row.ac.done:hover { background: var(--hover); }
+
+/* Areas-Seite */
+.page-tools:empty { display: none; }
+.dash-areas.big { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.dash-areas.big .area-card { padding: 16px; gap: 6px; }
+.dash-areas.big .ac-num { font-size: 2.3rem; }
+.area-hero { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; padding: 16px; border: 1px solid var(--border); border-top: 6px solid var(--ac-dot); border-radius: var(--radius); background: var(--ac-bg); color: var(--ac-fg); }
+.hero-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.hero-name { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 1.7rem; line-height: 1.2; }
+.hero-name .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--ac-dot); flex: none; }
+.hero-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-size: .95rem; }
+.hero-stats strong { font-size: 1.4rem; }

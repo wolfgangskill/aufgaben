@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "19";
+const APP_VERSION = "20";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -586,6 +586,7 @@ function render() {
 
 function renderTasks() {
   const today = iso(startOfToday());
+  ui.taskKpis.replaceChildren(taskKpis());
 
   // Filterleiste
   const chips = [
@@ -657,7 +658,7 @@ function taskRow(task) {
   if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
   if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
 
-  return h("li", { class: `row task prio-${task.priority}` + (task.status === "done" ? " done" : "") },
+  return h("li", { class: `row task prio-${task.priority}` + areaColor(task.area_id) + (task.status === "done" ? " done" : "") },
     h("button", {
       type: "button", class: "check", "aria-pressed": String(task.status === "done"),
       "aria-label": task.status === "done" ? "Wieder öffnen" : "Erledigt",
@@ -1450,7 +1451,7 @@ function noteRow(note) {
   if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
   if ((note.files ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
 
-  return h("li", { class: "row note-row" + (pinned ? " pinned" : "") },
+  return h("li", { class: "row note-row" + areaColor(note.area_id) + (pinned ? " pinned" : "") },
     h("button", {
       type: "button", class: "pin", "aria-pressed": String(pinned),
       "aria-label": pinned ? "Lösen" : "Anheften", title: pinned ? "Lösen" : "Anheften",
@@ -1593,8 +1594,9 @@ function buildNotesPage() {
 
   const filters = h("nav", { class: "filters", "aria-label": "Notizen nach Area" });
   const list = h("ul", { class: "list t-notes" });
+  const kpis = h("div");
   updateSave();
-  return { el: h("section", {}, form, filters, list), form, filters, list, repaint: () => fields.repaint(), updateSave };
+  return { el: h("section", { class: "page-stack" }, kpis, form, h("section", { class: "card dash-card list-card" }, filters, list)), kpis, form, filters, list, repaint: () => fields.repaint(), updateSave };
 }
 
 function renderNotes() {
@@ -1627,6 +1629,13 @@ function renderNotes() {
     type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.id),
     onClick: () => { noteView.areaId = c.id; renderNotes(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
+
+  const weekAgo = Date.now() - 7 * 86400000;
+  n.kpis.replaceChildren(h("div", { class: "kpis" },
+    kpiTile("Notizen", notes.length, `${new Set(notes.map((x) => x.area_id)).size} Areas`, "bk-all"),
+    kpiTile("Angeheftet", notes.filter((x) => x.pinned_at).length, "oben in der Liste", "bk-today"),
+    kpiTile("In 7 Tagen geändert", notes.filter((x) => new Date(x.updated_at).getTime() >= weekAgo).length, "", "bk-week"),
+    kpiTile("Mit Anhang", notes.filter((x) => (x.files ?? []).length).length, "", "bk-later")));
 
   const shown = notes.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
   n.list.replaceChildren(...(shown.length
@@ -2073,44 +2082,38 @@ function renderAreas() {
     return;
   }
 
-  // Übersicht: jede Area mit Zahlen
+  // Übersicht: jede Area als Karte
   if (!areaPageId) {
     n.tools.replaceChildren(manage);
-    const rows = areas.map((a) => {
-      const nTasks = openCount((t) => t.area_id === a.id);
-      const nProj = FEATURES.projects ? projects.filter((p) => p.area_id === a.id && !p.archived_at).length : 0;
-      const nNotes = notes.filter((x) => x.area_id === a.id).length;
-      return h("li", { class: "row area-item" },
-        h("span", { class: "proj-ico" + areaColor(a.id), "aria-hidden": "true" }, "◎"),
-        h("button", { type: "button", class: "name", onClick: () => { areaPageId = a.id; renderAreas(); window.scrollTo({ top: 0 }); } },
-          h("span", { class: "title" }, a.name)),
-        h("div", { class: "cells" },
-          h("span", { class: "cell when" }, `${nTasks} offene Aufgaben`),
-          FEATURES.projects ? h("span", { class: "cell when" }, `${nProj} ${nProj === 1 ? "Projekt" : "Projekte"}`) : null,
-          h("span", { class: "cell when" }, `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}`)));
-    });
-    n.body.replaceChildren(h("ul", { class: "list t-areas" + (FEATURES.projects ? "" : " no-proj") },
-      thead(FEATURES.projects ? ["", "Name", "Aufgaben", "Projekte", "Notizen"] : ["", "Name", "Aufgaben", "Notizen"]), ...rows));
+    const today = iso(startOfToday());
+    n.body.replaceChildren(h("div", { class: "dash-areas big" }, ...areas.map((a) => areaCardNode(a, today))));
     return;
   }
 
-  // Ansicht einer Area: Projekte, offene Aufgaben, Notizen
+  // Ansicht einer Area: Kopf mit Zahlen, dann Projekte, offene Aufgaben, Notizen als Karten
   const area = areas.find((a) => a.id === areaPageId);
-  n.tools.replaceChildren(
-    h("button", { type: "button", class: "btn small", onClick: () => { areaPageId = null; renderAreas(); } }, "← Alle Areas"),
-    h("strong", { class: "crumb" }, area.name),
-    manage);
+  n.tools.replaceChildren();
   const ps = projects.filter((p) => p.area_id === area.id && !p.archived_at);
   const ts = openTasks.filter((t) => t.area_id === area.id).sort(compareOpen);
   const ns = notes.filter((x) => x.area_id === area.id);
-  const section = (label, count, listClass, cols, rows, emptyText) => [
-    h("span", { class: "label" }, `${label} (${count})`),
-    count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint area-empty" }, emptyText),
-  ];
-  n.body.replaceChildren(
-    ...(FEATURES.projects ? section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area.") : []),
-    ...section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
-    ...section("Notizen", ns.length, "t-notes", ["", "Name", "Area", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area."));
+  const today = iso(startOfToday());
+  const late = ts.filter((t) => dueBucket(t, today) === "overdue").length;
+  const hero = h("div", { class: "area-hero" + areaColor(area.id) },
+    h("div", { class: "hero-top" },
+      h("button", { type: "button", class: "btn small", onClick: () => { areaPageId = null; renderAreas(); } }, "← Alle Areas"),
+      manage),
+    h("h2", { class: "hero-name" }, h("span", { class: "dot" }), area.name),
+    h("div", { class: "hero-stats" },
+      h("span", {}, h("strong", {}, String(ts.length)), ts.length === 1 ? " offene Aufgabe" : " offene Aufgaben"),
+      h("span", {}, h("strong", {}, String(ns.length)), ns.length === 1 ? " Notiz" : " Notizen"),
+      late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+  const section = (label, count, listClass, cols, rows, emptyText) => h("section", { class: "card dash-card" },
+    h("h2", {}, `${label} (${count})`),
+    count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint dash-empty" }, emptyText));
+  n.body.replaceChildren(hero, h("div", { class: "page-stack" },
+    ...(FEATURES.projects ? [section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area.")] : []),
+    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
+    section("Notizen", ns.length, "t-notes", ["", "Name", "Area", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area.")));
 }
 
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
@@ -2269,6 +2272,35 @@ function areaDonut(parts, total) {
   return svg;
 }
 
+// Kennzahlen-Kachel; mit go = anklickbar, sonst nur Anzeige
+function kpiTile(label, n, sub, cls, go) {
+  return h(go ? "button" : "div", { ...(go ? { type: "button", onClick: go } : {}), class: "kpi " + cls },
+    h("span", { class: "kpi-n" }, String(n)), h("span", { class: "kpi-l" }, label), sub ? h("span", { class: "kpi-s" }, sub) : null);
+}
+
+// Vier Kacheln zu den Fälligkeiten (Übersicht und Aufgabenliste)
+function taskKpis() {
+  const today = iso(startOfToday());
+  const count = { overdue: 0, today: 0, week: 0, later: 0, none: 0 };
+  for (const t of openTasks) count[dueBucket(t, today)]++;
+  return h("div", { class: "kpis" },
+    kpiTile("Heute fällig", count.today, count.today ? "" : "Nichts für heute", "bk-today", () => goTasks({ type: "bucket", bucket: "today" })),
+    kpiTile("Überfällig", count.overdue, count.overdue ? "Hier zuerst ansehen" : "Alles im Plan", "bk-overdue" + (count.overdue ? " alert" : ""), () => goTasks({ type: "bucket", bucket: "overdue" })),
+    kpiTile("Diese Woche", count.week, "bis Sonntag", "bk-week", () => goTasks({ type: "bucket", bucket: "week" })),
+    kpiTile("Offen gesamt", openTasks.length, `${notes.length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
+}
+
+// Area-Karte (Übersicht und Areas-Seite)
+function areaCardNode(a, today = iso(startOfToday())) {
+  const mine = openTasks.filter((t) => t.area_id === a.id);
+  const late = mine.filter((t) => dueBucket(t, today) === "overdue").length;
+  const nn = notes.filter((x) => x.area_id === a.id).length;
+  return h("button", { type: "button", class: "area-card" + areaColor(a.id), onClick: () => goArea(a.id) },
+    h("span", { class: "ac-name" }, h("span", { class: "dot" }), a.name),
+    h("span", { class: "ac-num" }, String(mine.length), h("small", {}, " offen")),
+    h("span", { class: "ac-sub" }, `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+}
+
 function renderDash() {
   const d = ui.dash;
   if (!d) return;
@@ -2286,14 +2318,7 @@ function renderDash() {
     h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText)),
     h("button", { type: "button", class: "btn primary", onClick: () => { goTasks({ type: "open" }); addFields?.input.focus(); } }, "+ Neue Aufgabe"));
 
-  // Kennzahlen
-  const kpi = (label, n, sub, cls, go) => h("button", { type: "button", class: "kpi " + cls, onClick: go },
-    h("span", { class: "kpi-n" }, String(n)), h("span", { class: "kpi-l" }, label), sub ? h("span", { class: "kpi-s" }, sub) : null);
-  const kpis = h("div", { class: "kpis" },
-    kpi("Heute fällig", count.today, count.today ? "" : "Nichts für heute", "bk-today", () => goTasks({ type: "bucket", bucket: "today" })),
-    kpi("Überfällig", count.overdue, count.overdue ? "Hier zuerst ansehen" : "Alles im Plan", "bk-overdue" + (count.overdue ? " alert" : ""), () => goTasks({ type: "bucket", bucket: "overdue" })),
-    kpi("Diese Woche", count.week, "bis Sonntag", "bk-week", () => goTasks({ type: "bucket", bucket: "week" })),
-    kpi("Offen gesamt", total, `${notes.length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
+  const kpis = taskKpis();
 
   // Ring und Liste je Area
   const parts = areas.map((a) => ({ id: a.id, name: a.name, color: areaColor(a.id), n: openTasks.filter((t) => t.area_id === a.id).length }))
@@ -2336,15 +2361,8 @@ function renderDash() {
 
   // Areas als Karten
   const areaCards = dashCard("Areas",
-    areas.length ? h("div", { class: "dash-areas" }, ...areas.map((a) => {
-      const mine = openTasks.filter((t) => t.area_id === a.id);
-      const late = mine.filter((t) => dueBucket(t, today) === "overdue").length;
-      const nn = notes.filter((x) => x.area_id === a.id).length;
-      return h("button", { type: "button", class: "area-card" + areaColor(a.id), onClick: () => goArea(a.id) },
-        h("span", { class: "ac-name" }, h("span", { class: "dot" }), a.name),
-        h("span", { class: "ac-num" }, String(mine.length), h("small", {}, mine.length === 1 ? " offen" : " offen")),
-        h("span", { class: "ac-sub" }, `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
-    })) : h("p", { class: "hint dash-empty" }, "Noch keine Areas."));
+    areas.length ? h("div", { class: "dash-areas" }, ...areas.map((a) => areaCardNode(a, today)))
+      : h("p", { class: "hint dash-empty" }, "Noch keine Areas."));
 
   // Listen: jetzt wichtig, neueste Notizen
   const urgent = openTasks.filter((t) => ["overdue", "today"].includes(dueBucket(t, today)) || t.priority === 2).sort(compareOpen).slice(0, 6);
@@ -2438,7 +2456,8 @@ function showApp() {
     search: buildSearch(),
   };
   ui.dashPage = ui.dash;
-  ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
+  ui.taskKpis = h("div");
+  ui.tasksPage = h("section", { class: "page-stack" }, ui.taskKpis, form, h("section", { class: "card dash-card list-card" }, ui.filters, ui.list));
   ui.notesPage = ui.notes.el;
   ui.projectsPage = ui.projects.el;
   ui.areasPage = ui.areas.el;
