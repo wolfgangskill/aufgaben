@@ -11,11 +11,15 @@ const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG
 const TASK_COLS = "id, area_id, title, status, due_date, priority, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
-const TASK_SEL = TASK_COLS + ", task_tags(tag_id)";
-const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id)";
+const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
+const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id)";
 // Aus der Antwort der Datenbank wird ein Eintrag mit einfacher Liste tag_ids.
-const normTask = ({ task_tags, ...r }) => ({ ...r, tag_ids: (task_tags ?? []).map((x) => x.tag_id) });
-const normNote = ({ note_tags, ...r }) => ({ ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id) });
+const normTask = ({ task_tags, note_tasks, ...r }) => ({
+  ...r, tag_ids: (task_tags ?? []).map((x) => x.tag_id), note_ids: (note_tasks ?? []).map((x) => x.note_id),
+});
+const normNote = ({ note_tags, note_tasks, ...r }) => ({
+  ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id), task_ids: (note_tasks ?? []).map((x) => x.task_id),
+});
 
 const PRIORITIES = [
   { value: 0, label: "Normal" },
@@ -157,6 +161,9 @@ function visibleTasks() {
 
 // Ersetzt eine Aufgabe im lokalen Zustand (offen/erledigt je nach Status).
 function applyTask(row) {
+  // Antworten vom Speichern enthalten keine Verknüpfungen: die bisherigen bleiben erhalten.
+  if (row.note_ids === undefined) row.note_ids = taskById(row.id)?.note_ids ?? [];
+  extraTasks.delete(row.id);
   openTasks = openTasks.filter((t) => t.id !== row.id);
   doneTasks = doneTasks.filter((t) => t.id !== row.id);
   if (row.status === "done") {
@@ -275,6 +282,8 @@ async function deleteTask(id) {
   if (error) throw error;
   openTasks = openTasks.filter((t) => t.id !== id);
   doneTasks = doneTasks.filter((t) => t.id !== id);
+  extraTasks.delete(id);
+  for (const n of notes) n.task_ids = (n.task_ids ?? []).filter((x) => x !== id); // Verknüpfungen sind in der Datenbank mitgelöscht
   render();
 }
 
@@ -445,6 +454,7 @@ function render() {
   renderTasks();
   renderNotes();
   if (isSearching()) runSearch(); // Trefferliste nach Änderungen auffrischen
+  linkPainters.forEach((paint) => paint()); // offene Verknüpfungslisten in Dialogen auffrischen
 }
 
 function renderTasks() {
@@ -508,6 +518,7 @@ function taskRow(task) {
   if (task.due_date) meta.push(h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)));
   if (task.priority > 0) meta.push(h("span", { class: "badge prio-" + task.priority }, PRIORITIES[task.priority].label));
   for (const id of task.tag_ids ?? []) meta.push(tagBadge(tagLabel(id)));
+  if ((task.note_ids ?? []).length) meta.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
 
   return h("li", { class: `task prio-${task.priority}` + (task.status === "done" ? " done" : "") },
     h("button", {
@@ -518,6 +529,118 @@ function taskRow(task) {
     h("button", { type: "button", class: "body", onClick: () => openEditDialog(task) },
       h("span", { class: "title" }, task.title),
       h("span", { class: "meta" }, meta)));
+}
+
+// ---------- Verknüpfungen Notiz <-> Aufgabe ----------
+// Aufgaben, die nicht zu den geladenen gehören (z. B. sehr alte erledigte), werden nur für Verknüpfungen zwischengespeichert.
+const extraTasks = new Map();
+// Offene Verknüpfungslisten in Dialogen; sie werden bei jeder Änderung neu gezeichnet.
+const linkPainters = new Set();
+
+const taskById = (id) => openTasks.find((t) => t.id === id) ?? doneTasks.find((t) => t.id === id) ?? extraTasks.get(id);
+const noteById = (id) => notes.find((n) => n.id === id);
+const taskSub = (t) => areaName(t.area_id) + (t.status === "done" ? " · erledigt" : t.due_date ? " · " + dueLabel(t.due_date) : "");
+
+async function ensureTasks(ids) {
+  const missing = ids.filter((id) => !taskById(id));
+  if (!missing.length) return;
+  const { data } = await sb.from("tasks").select(TASK_SEL).in("id", missing);
+  for (const r of data ?? []) extraTasks.set(r.id, normTask(r));
+}
+
+// Hält beide Seiten im Zustand gleich (Notiz kennt ihre Aufgaben, Aufgabe ihre Notizen).
+function setLinks(noteId, taskId, on) {
+  const n = noteById(noteId);
+  const t = taskById(taskId);
+  const upd = (list, id) => (on ? [...new Set([...(list ?? []), id])] : (list ?? []).filter((x) => x !== id));
+  if (n) n.task_ids = upd(n.task_ids, taskId);
+  if (t) t.note_ids = upd(t.note_ids, noteId);
+}
+
+async function linkNoteTask(noteId, taskId) {
+  await ensureTasks([taskId]);
+  const { error } = await sb.from("note_tasks").insert({ note_id: noteId, task_id: taskId });
+  if (error && error.code !== "23505") throw error; // 23505 = gab es schon
+  setLinks(noteId, taskId, true);
+  render();
+}
+
+async function unlinkNoteTask(noteId, taskId) {
+  const { error } = await sb.from("note_tasks").delete().eq("note_id", noteId).eq("task_id", taskId);
+  if (error) throw error;
+  setLinks(noteId, taskId, false);
+  render();
+}
+
+// Liste der Verknüpfungen für einen Dialog: antippen öffnet den Eintrag, "×" löst die Verknüpfung.
+function linkSection(label, { getItems, addLabel, pick, remove, open }) {
+  const box = h("div", { class: "links" });
+  function paint() {
+    box.replaceChildren(
+      h("span", { class: "label" }, label),
+      ...getItems().map((it) => h("div", { class: "link-row" },
+        h("button", { type: "button", class: "link-open", onClick: () => open(it.id) },
+          h("span", { class: "title" }, it.title), it.sub ? h("span", { class: "hint" }, it.sub) : null),
+        h("button", {
+          type: "button", class: "btn small", "aria-label": "Verknüpfung lösen", title: "Verknüpfung lösen",
+          onClick: async () => { try { await remove(it.id); } catch (e) { toast("Nicht gelöst: " + e.message, true); } paint(); },
+        }, "×"))),
+      h("button", { type: "button", class: "btn small", onClick: pick }, addLabel));
+  }
+  linkPainters.add(paint);
+  paint();
+  return { el: box, paint, dispose: () => linkPainters.delete(paint) };
+}
+
+// Auswahl-Fenster: zeigt zuerst die zuletzt geänderten Einträge, ab zwei Zeichen die Suche (Wortstamm und Wortteil).
+function openLinkPicker({ kind, exclude, onPick }) {
+  const dlg = h("dialog");
+  let timer;
+  let seq = 0;
+  const list = h("ul", { class: "list" });
+  const input = h("input", {
+    type: "search", class: "text-input", autocomplete: "off", "aria-label": "Suchen",
+    placeholder: kind === "task" ? "Aufgabe suchen …" : "Notiz suchen …",
+    onInput: () => { clearTimeout(timer); timer = setTimeout(refresh, 250); },
+  });
+
+  const local = () => (kind === "task"
+    ? [...openTasks].sort(compareOpen).concat(doneTasks).map((t) => ({ id: t.id, title: t.title, sub: taskSub(t) }))
+    : notes.map((n) => ({ id: n.id, title: noteTexts(n.body).title || "(leer)", sub: areaName(n.area_id) })));
+
+  async function refresh() {
+    const q = input.value.trim();
+    const mine = ++seq;
+    let items;
+    if (q.length >= 2) {
+      const { data, error } = await sb.rpc("search_all", { q });
+      if (mine !== seq) return;
+      items = error ? [] : data.filter((r) => r.kind === kind).map((r) => ({
+        id: r.id, title: kind === "task" ? r.head : noteTexts(r.head).title || "(leer)", sub: areaName(r.area_id),
+      }));
+    } else {
+      items = local();
+    }
+    const taken = exclude();
+    items = items.filter((it) => !taken.includes(it.id)).slice(0, 40);
+    list.replaceChildren(...(items.length
+      ? items.map((it) => h("li", { class: "note" },
+        h("button", {
+          type: "button", class: "body",
+          onClick: async () => {
+            try { await onPick(it.id); dlg.close(); } catch (e) { toast("Nicht verknüpft: " + e.message, true); }
+          },
+        }, h("span", { class: "title" }, it.title), it.sub ? h("span", { class: "excerpt" }, it.sub) : null)))
+      : [h("li", { class: "empty" }, q.length >= 2 ? "Keine Treffer." : "Nichts zum Verknüpfen da.")]));
+  }
+
+  dlg.append(h("div", { class: "sheet" },
+    h("h2", {}, kind === "task" ? "Aufgabe verknüpfen" : "Notiz verknüpfen"),
+    input, h("div", { class: "picker-list" }, list),
+    h("div", { class: "row-actions" }, h("span"),
+      h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"))));
+  showDialog(dlg);
+  refresh();
 }
 
 // ---------- Dialog: Aufgabe bearbeiten ----------
@@ -543,9 +666,22 @@ function openEditDialog(task) {
     try { await deleteTask(task.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
   });
 
+  const links = linkSection("Verknüpfte Notizen", {
+    getItems: () => (taskById(task.id)?.note_ids ?? []).map((id) => {
+      const n = noteById(id);
+      return { id, title: n ? noteTexts(n.body).title || "(leer)" : "(Notiz nicht geladen)", sub: n ? areaName(n.area_id) : "" };
+    }),
+    addLabel: "+ Notiz verknüpfen",
+    pick: () => openLinkPicker({ kind: "note", exclude: () => taskById(task.id)?.note_ids ?? [], onPick: (noteId) => linkNoteTask(noteId, task.id) }),
+    remove: (noteId) => unlinkNoteTask(noteId, task.id),
+    open: (noteId) => { const n = noteById(noteId); if (n) openNoteDialog(n); },
+  });
+  dlg.addEventListener("close", links.dispose);
+
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
     h("h2", {}, "Aufgabe bearbeiten"),
     fields.el,
+    links.el,
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
@@ -719,6 +855,7 @@ function compareNotes(a, b) {
 }
 
 function applyNote(row) {
+  if (row.task_ids === undefined) row.task_ids = notes.find((n) => n.id === row.id)?.task_ids ?? [];
   notes = notes.filter((n) => n.id !== row.id);
   notes.push(row);
   notes.sort(compareNotes);
@@ -797,6 +934,7 @@ async function deleteNote(id) {
   const { error } = await sb.from("notes").delete().eq("id", id);
   if (error) throw error;
   notes = notes.filter((n) => n.id !== id);
+  for (const t of [...openTasks, ...doneTasks, ...extraTasks.values()]) t.note_ids = (t.note_ids ?? []).filter((x) => x !== id);
   render();
 }
 
@@ -1013,6 +1151,7 @@ function noteRow(note) {
       h("span", { class: "meta" },
         h("span", { class: "badge" }, areaName(note.area_id)),
         h("span", { class: "badge when" }, shortWhen(note.updated_at)),
+        ...((note.task_ids ?? []).length ? [h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length)] : []),
         ...(note.tag_ids ?? []).map((id) => tagBadge(tagLabel(id))))),
     h("button", {
       type: "button", class: "pin", "aria-pressed": String(pinned),
@@ -1068,8 +1207,22 @@ function openNoteDialog(note) {
   paintMode();
   // Die Vorschau steht zwischen Werkzeugleiste/Textfeld und den Area-Buttons.
   fields.el.insertBefore(preview, fields.el.querySelector(".label"));
+  const links = linkSection("Verknüpfte Aufgaben", {
+    getItems: () => (noteById(note.id)?.task_ids ?? []).map((id) => {
+      const t = taskById(id);
+      return { id, title: t ? t.title : "(Aufgabe wird geladen …)", sub: t ? taskSub(t) : "" };
+    }),
+    addLabel: "+ Aufgabe verknüpfen",
+    pick: () => openLinkPicker({ kind: "task", exclude: () => noteById(note.id)?.task_ids ?? [], onPick: (taskId) => linkNoteTask(note.id, taskId) }),
+    remove: (taskId) => unlinkNoteTask(note.id, taskId),
+    open: (taskId) => { const t = taskById(taskId); if (t) openEditDialog(t); },
+  });
+  dlg.addEventListener("close", links.dispose);
+  // Verknüpfte Aufgaben, die nicht geladen sind (z. B. sehr alte erledigte), nachladen und dann neu zeichnen.
+  ensureTasks(noteById(note.id)?.task_ids ?? []).then(() => links.paint());
+
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"), pinBtn), seg, fields.el,
+    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"), pinBtn), seg, fields.el, links.el,
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
@@ -1231,7 +1384,7 @@ async function openResult(r) {
     let t = [...openTasks, ...doneTasks].find((x) => x.id === r.id);
     if (!t) {
       const { data } = await sb.from("tasks").select(TASK_SEL).eq("id", r.id).single();
-      if (data) t = normTask(data);
+      if (data) { t = normTask(data); extraTasks.set(t.id, t); }
     }
     if (t) openEditDialog(t);
   } else {
