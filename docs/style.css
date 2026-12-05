@@ -106,6 +106,7 @@ button { cursor: pointer; }
   display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px;
   background: var(--primary); color: var(--primary-text); font-size: .95rem; font-weight: 800;
 }
+.version { font-weight: 400; font-size: .75rem; color: var(--muted); }
 .side-actions { display: flex; gap: 4px; }
 .side .seg, .side .searchbar { grid-column: 1 / -1; }
 .main { padding: 8px 16px 96px; min-width: 0; }

@@ -1,7 +1,8 @@
-// Service Worker: legt die App-Dateien im Gerät ab, damit die App schnell startet.
-// Daten (Aufgaben) kommen immer frisch von Supabase und werden hier NICHT zwischengespeichert.
-// Nach jeder Änderung an den App-Dateien die Zahl in CACHE erhöhen.
-const CACHE = "aufgaben-v8";
+// Service Worker: hält die App-Dateien als Reserve bereit, damit die App auch ohne Netz startet.
+// Mit Internet gilt immer: zuerst beim Server nachfragen (frische Version), der Speicher ist nur die Reserve.
+// Daten (Aufgaben, Notizen) kommen immer frisch von Supabase und werden hier NICHT zwischengespeichert.
+// Nach jeder Änderung an den App-Dateien die Zahl in CACHE und in app.js (APP_VERSION) erhöhen.
+const CACHE = "aufgaben-v9";
 const SHELL = [
   "./",
   "index.html",
@@ -17,9 +18,16 @@ const SHELL = [
   "icons/apple-touch-icon.png",
 ];
 
+// Beim Installieren die Dateien wirklich vom Server holen (cache: "reload"), nicht aus dem 10-Minuten-Speicher des Geräts.
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()),
+    caches.open(CACHE)
+      .then((cache) => Promise.all(SHELL.map(async (url) => {
+        const res = await fetch(new Request(url, { cache: "reload" }));
+        if (!res.ok) throw new Error("Nicht ladbar: " + url);
+        await cache.put(url, res);
+      })))
+      .then(() => self.skipWaiting()),
   );
 });
 
@@ -31,24 +39,22 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Gespeicherte Datei sofort liefern, im Hintergrund eine frische holen (beim nächsten Start aktuell).
+// Server zuerst (mit Nachfrage, ob sich etwas geändert hat). Ohne Netz oder nach 4 Sekunden Wartezeit: gespeicherte Datei.
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET" || new URL(req.url).origin !== self.location.origin) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const hit = await cache.match(req);
-    const refresh = fetch(req)
-      .then((res) => {
-        if (res.ok) cache.put(req, res.clone());
-        return res;
-      })
-      .catch(() => null);
-    if (hit) {
-      event.waitUntil(refresh);
-      return hit;
+    try {
+      const res = await Promise.race([
+        fetch(req.url, { cache: "no-cache" }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Zeitüberschreitung")), 4000)),
+      ]);
+      if (res.ok) cache.put(req, res.clone());
+      return res;
+    } catch {
+      return (await cache.match(req)) || Response.error();
     }
-    return (await refresh) || Response.error();
   })());
 });

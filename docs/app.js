@@ -5,6 +5,9 @@
 // Reines JavaScript, kein Build-Schritt. Daten liegen in Supabase.
 // ============================================================
 
+// Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
+const APP_VERSION = "9";
+
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
@@ -1673,7 +1676,8 @@ function showApp() {
   // Seitenleiste (auf dem Handy oben) und Inhalt
   root.replaceChildren(h("div", { class: "layout" },
     h("aside", { class: "side" },
-      h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben"),
+      h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben",
+        h("span", { class: "version", title: "Version der App" }, "v" + APP_VERSION)),
       h("div", { class: "side-actions" },
         h("button", { type: "button", class: "btn small ghost", onClick: openAreasDialog }, "Areas"),
         h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags"),
