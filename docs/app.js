@@ -411,12 +411,12 @@ function taskFields(init, { onChange, onSubmit }) {
   const picker = tagPicker(init.tag_ids, onChange);
   paint();
 
-  const el = h("div", {},
+  // Jede Auswahl ist eine Gruppe; im breiten Formular stehen die Gruppen nebeneinander.
+  const group = (label, box) => h("div", { class: "fg" }, h("span", { class: "label" }, label), box);
+  const el = h("div", { class: "fields" },
     input,
-    h("span", { class: "label" }, "Area (Pflicht)"), areaBox,
-    h("span", { class: "label" }, "Fällig"), dueBox,
-    h("span", { class: "label" }, "Dringlichkeit"), prioBox,
-    h("span", { class: "label" }, "Tags"), picker.el);
+    h("div", { class: "fgrid" },
+      group("Area (Pflicht)", areaBox), group("Fällig", dueBox), group("Dringlichkeit", prioBox), group("Tags", picker.el)));
 
   return {
     el, input, repaint: paint,
@@ -494,7 +494,7 @@ function renderTasks() {
       view.type === "done" ? "Noch nichts erledigt." : "Keine offenen Aufgaben. 🎉"));
     return;
   }
-  ui.list.replaceChildren(...tasks.map(taskRow));
+  ui.list.replaceChildren(thead(["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"]), ...tasks.map(taskRow));
 }
 
 // Tag-Etikett in Listen: Antippen sucht nach allem mit diesem Tag. Es ist ein span (kein button), weil es in einem button steht.
@@ -512,23 +512,33 @@ function searchByTag(name) {
   window.scrollTo({ top: 0 });
 }
 
+// Kopfzeile der Tabelle (nur auf breiten Bildschirmen sichtbar).
+function thead(cols) {
+  return h("li", { class: "thead", "aria-hidden": "true" }, ...cols.map((c) => h("span", {}, c)));
+}
+
+// Eine Tabellenzeile: Häkchen, Name, dann Zellen (Area, Fällig, Dringlichkeit, Tags).
+// Auf dem Handy stehen die Zellen unter dem Namen, auf breiten Bildschirmen jede in ihrer Spalte.
 function taskRow(task) {
   const overdue = task.status === "open" && task.due_date && task.due_date < iso(startOfToday());
-  const meta = [h("span", { class: "badge" }, areaName(task.area_id))];
-  if (task.due_date) meta.push(h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)));
-  if (task.priority > 0) meta.push(h("span", { class: "badge prio-" + task.priority }, PRIORITIES[task.priority].label));
-  for (const id of task.tag_ids ?? []) meta.push(tagBadge(tagLabel(id)));
-  if ((task.note_ids ?? []).length) meta.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
+  const tagNodes = (task.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
+  if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
 
-  return h("li", { class: `task prio-${task.priority}` + (task.status === "done" ? " done" : "") },
+  return h("li", { class: `row task prio-${task.priority}` + (task.status === "done" ? " done" : "") },
     h("button", {
       type: "button", class: "check", "aria-pressed": String(task.status === "done"),
       "aria-label": task.status === "done" ? "Wieder öffnen" : "Erledigt",
       onClick: () => toggleDone(task),
     }, CHECK_SVG()),
-    h("button", { type: "button", class: "body", onClick: () => openEditDialog(task) },
-      h("span", { class: "title" }, task.title),
-      h("span", { class: "meta" }, meta)));
+    h("button", { type: "button", class: "name", onClick: () => openEditDialog(task) },
+      h("span", { class: "title" }, task.title)),
+    h("div", { class: "cells" },
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(task.area_id))),
+      h("span", { class: "cell due" }, task.due_date
+        ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)) : null),
+      h("span", { class: "cell prio" }, task.priority > 0
+        ? h("span", { class: "badge prio-" + task.priority }, PRIORITIES[task.priority].label) : null),
+      h("span", { class: "cell tags" }, ...tagNodes)));
 }
 
 // ---------- Verknüpfungen Notiz <-> Aufgabe ----------
@@ -1131,9 +1141,10 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
   requestAnimationFrame(() => autosize(ta));
 
   return {
-    el: h("div", {}, toolbar, ta,
-      h("span", { class: "label" }, "Area (Pflicht)"), areaBox,
-      h("span", { class: "label" }, "Tags"), picker.el),
+    el: h("div", { class: "fields" }, toolbar, ta,
+      h("div", { class: "fgrid" },
+        h("div", { class: "fg" }, h("span", { class: "label" }, "Area (Pflicht)"), areaBox),
+        h("div", { class: "fg" }, h("span", { class: "label" }, "Tags"), picker.el))),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!s.areaId,
     values: () => ({ body: ta.value.trim(), area_id: s.areaId }),
@@ -1144,20 +1155,22 @@ function noteFields(init, { onChange, onSubmit, rows = 4 }) {
 function noteRow(note) {
   const { title, excerpt } = noteTexts(note.body);
   const pinned = !!note.pinned_at;
-  return h("li", { class: "note" + (pinned ? " pinned" : "") },
-    h("button", { type: "button", class: "body", onClick: () => openNoteDialog(note) },
-      h("span", { class: "title" }, title || "(leer)"),
-      excerpt ? h("span", { class: "excerpt" }, excerpt) : null,
-      h("span", { class: "meta" },
-        h("span", { class: "badge" }, areaName(note.area_id)),
-        h("span", { class: "badge when" }, shortWhen(note.updated_at)),
-        ...((note.task_ids ?? []).length ? [h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length)] : []),
-        ...(note.tag_ids ?? []).map((id) => tagBadge(tagLabel(id))))),
+  const tagNodes = (note.tag_ids ?? []).map((id) => tagBadge(tagLabel(id)));
+  if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
+
+  return h("li", { class: "row note-row" + (pinned ? " pinned" : "") },
     h("button", {
       type: "button", class: "pin", "aria-pressed": String(pinned),
       "aria-label": pinned ? "Lösen" : "Anheften", title: pinned ? "Lösen" : "Anheften",
       onClick: () => togglePin(note),
-    }, pinIcon(pinned)));
+    }, pinIcon(pinned)),
+    h("button", { type: "button", class: "name", onClick: () => openNoteDialog(note) },
+      h("span", { class: "title" }, title || "(leer)"),
+      excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
+    h("div", { class: "cells" },
+      h("span", { class: "cell area" }, h("span", { class: "badge" }, areaName(note.area_id))),
+      h("span", { class: "cell tags" }, ...tagNodes),
+      h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
 
 function openNoteDialog(note) {
@@ -1206,7 +1219,7 @@ function openNoteDialog(note) {
 
   paintMode();
   // Die Vorschau steht zwischen Werkzeugleiste/Textfeld und den Area-Buttons.
-  fields.el.insertBefore(preview, fields.el.querySelector(".label"));
+  fields.el.insertBefore(preview, fields.el.querySelector(".fgrid"));
   const links = linkSection("Verknüpfte Aufgaben", {
     getItems: () => (noteById(note.id)?.task_ids ?? []).map((id) => {
       const t = taskById(id);
@@ -1258,7 +1271,7 @@ function buildNotesPage() {
   form.append(holder, h("div", { class: "actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"), saveBtn));
 
   const filters = h("nav", { class: "filters", "aria-label": "Notizen nach Area" });
-  const list = h("ul", { class: "list" });
+  const list = h("ul", { class: "list t-notes" });
   updateSave();
   return { el: h("section", {}, form, filters, list), form, filters, list, repaint: () => fields.repaint(), updateSave };
 }
@@ -1295,7 +1308,9 @@ function renderNotes() {
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
 
   const shown = notes.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
-  n.list.replaceChildren(...(shown.length ? shown.map(noteRow) : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
+  n.list.replaceChildren(...(shown.length
+    ? [thead(["", "Name", "Area", "Tags", "Geändert"]), ...shown.map(noteRow)]
+    : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
 }
 
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
@@ -1410,11 +1425,16 @@ function renderSearch() {
 // ---------- Umschalter Aufgaben / Notizen ----------
 function renderTabs() {
   if (!ui.tabs) return;
-  ui.tabs.replaceChildren(...[["tasks", "Aufgaben"], ["notes", "Notizen"]].map(([key, label]) => h("button", {
+  // Navigation: auf breiten Bildschirmen eine Liste in der Seitenleiste, auf dem Handy ein Umschalter
+  const nav = [["tasks", "✓", "Aufgaben", openTasks.length], ["notes", "✎", "Notizen", notes.length]];
+  ui.tabs.replaceChildren(...nav.map(([key, icon, label, count]) => h("button", {
     type: "button", role: "tab", class: "seg-btn", "aria-selected": String(page === key),
     onClick: () => setPage(key),
-  }, label)));
-  ui.title.textContent = page === "tasks" ? "Aufgaben" : "Notizen";
+  }, h("span", { class: "nav-icon", "aria-hidden": "true" }, icon), label,
+    count ? h("span", { class: "count" }, String(count)) : null)));
+  ui.title.replaceChildren(
+    h("span", { class: "page-icon", "aria-hidden": "true" }, page === "tasks" ? "✓" : "✎"),
+    page === "tasks" ? "Aufgaben" : "Notizen");
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
   renderSearch();
@@ -1455,7 +1475,7 @@ function showApp() {
 
   ui = {
     filters: h("nav", { class: "filters", "aria-label": "Ansicht" }),
-    list: h("ul", { class: "list" }),
+    list: h("ul", { class: "list t-tasks" }),
     addCard: form,
     updateSave,
     title: h("h1", {}, "Aufgaben"),
@@ -1466,14 +1486,19 @@ function showApp() {
   ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
   ui.notesPage = ui.notes.el;
 
-  root.replaceChildren(h("div", { class: "wrap" },
-    h("header", { class: "topbar" },
-      ui.title,
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: "btn", onClick: openAreasDialog }, "Areas"),
-        h("button", { type: "button", class: "btn", onClick: openTagsDialog }, "Tags"),
-        h("button", { type: "button", class: "btn", onClick: () => sb.auth.signOut() }, "Abmelden"))),
-    ui.tabs, ui.search.bar, ui.tasksPage, ui.notesPage, ui.search.page));
+  // Seitenleiste (auf dem Handy oben) und Inhalt
+  root.replaceChildren(h("div", { class: "layout" },
+    h("aside", { class: "side" },
+      h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben"),
+      h("div", { class: "side-actions" },
+        h("button", { type: "button", class: "btn small ghost", onClick: openAreasDialog }, "Areas"),
+        h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags"),
+        h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
+      ui.search.bar,
+      ui.tabs),
+    h("main", { class: "main" },
+      h("header", { class: "page-head" }, ui.title),
+      ui.tasksPage, ui.notesPage, ui.search.page)));
   renderTabs();
 
   updateSave();
