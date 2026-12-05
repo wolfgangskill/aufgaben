@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "11";
+const APP_VERSION = "12";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1621,6 +1621,34 @@ async function deleteProject(id) {
   render();
 }
 
+// Pfad-Feld mit "Pfad kopieren". Am Mac zusätzlich "Im Finder öffnen": Das ruft den Mac-Kurzbefehl "Ordner öffnen" auf
+// (eine Webseite darf Ordner nicht selbst öffnen). Auf dem iPhone gibt es diesen Knopf nicht.
+const IS_MAC = /Mac/.test(navigator.platform) && navigator.maxTouchPoints === 0;
+function folderRow(folder) {
+  const path = () => folder.value.trim();
+  const needPath = () => { if (!path()) { toast("Noch kein Pfad eingetragen.", true); return false; } return true; };
+  const copyBtn = h("button", {
+    type: "button", class: "btn small",
+    onClick: async () => {
+      if (!needPath()) return;
+      try { await navigator.clipboard.writeText(path()); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
+    },
+  }, "Pfad kopieren");
+  const openBtn = IS_MAC ? h("button", {
+    type: "button", class: "btn small",
+    onClick: () => {
+      if (!needPath()) return;
+      toast("Öffne im Finder …");
+      location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent("Ordner öffnen") + "&input=text&text=" + encodeURIComponent(path());
+    },
+  }, "Im Finder öffnen") : null;
+  return h("div", {},
+    h("div", { class: "area-row" }, folder, h("div", { class: "tools" }, openBtn, copyBtn)),
+    h("p", { class: "hint" }, IS_MAC
+      ? "„Im Finder öffnen“ braucht den Kurzbefehl „Ordner öffnen“ auf diesem Mac. Es öffnet nur vorhandene Ordner im Benutzerordner."
+      : "Der Pfad dient der Orientierung. Geöffnet werden kann der Ordner nur am Mac."));
+}
+
 // Eingabefelder für ein Projekt. Kurz (Formular): Name und Area. Voll (Dialog): zusätzlich Ziel, Enddatum, Finder-Ordner.
 function projectFields(init, { onChange, onSubmit, full = false, lockArea = false }) {
   const s = { areaId: init.area_id ?? null };
@@ -1652,22 +1680,9 @@ function projectFields(init, { onChange, onSubmit, full = false, lockArea = fals
     type: "text", class: "field", value: init.folder ?? "", maxlength: 500, placeholder: "~/01 Projekte/Umzug", "aria-label": "Finder-Ordner",
     autocapitalize: "off", autocorrect: "off", spellcheck: "false",
   });
-  const copyBtn = h("button", {
-    type: "button", class: "btn small",
-    onClick: async () => {
-      const v = folder.value.trim();
-      if (!v) { toast("Noch kein Pfad eingetragen.", true); return; }
-      try { await navigator.clipboard.writeText(v); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
-    },
-  }, "Pfad kopieren");
 
   const groups = [fgroup(lockArea ? "Area (gilt für das ganze Projekt)" : "Area (Pflicht)", areaBox)];
-  if (full) {
-    groups.push(fgroup("Ziel", goal), fgroup("Enddatum (optional)", due),
-      fgroup("Finder-Ordner (optional)", h("div", {},
-        h("div", { class: "area-row" }, folder, copyBtn),
-        h("p", { class: "hint" }, "Der Pfad dient der Orientierung. Die App kann den Ordner nicht selbst öffnen."))));
-  }
+  if (full) groups.push(fgroup("Ziel", goal), fgroup("Enddatum (optional)", due), fgroup("Finder-Ordner (optional)", folderRow(folder)));
   return {
     el: h("div", { class: "fields" }, name, h("div", { class: "fgrid" }, ...groups)),
     input: name, repaint: paint,
@@ -1862,20 +1877,7 @@ function resourceFields(init, { onChange, onSubmit, full = false }) {
     type: "text", class: "field", value: init.folder ?? "", maxlength: 500, placeholder: "~/03 Ressourcen/Design-Trends", "aria-label": "Finder-Ordner",
     autocapitalize: "off", autocorrect: "off", spellcheck: "false",
   });
-  const copyBtn = h("button", {
-    type: "button", class: "btn small",
-    onClick: async () => {
-      const v = folder.value.trim();
-      if (!v) { toast("Noch kein Pfad eingetragen.", true); return; }
-      try { await navigator.clipboard.writeText(v); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
-    },
-  }, "Pfad kopieren");
-  const groups = full ? [
-    fgroup("Beschreibung", desc),
-    fgroup("Finder-Ordner (optional)", h("div", {},
-      h("div", { class: "area-row" }, folder, copyBtn),
-      h("p", { class: "hint" }, "Der Pfad dient der Orientierung. Die App kann den Ordner nicht selbst öffnen."))),
-  ] : [];
+  const groups = full ? [fgroup("Beschreibung", desc), fgroup("Finder-Ordner (optional)", folderRow(folder))] : [];
   return {
     el: h("div", { class: "fields" }, name, groups.length ? h("div", { class: "fgrid" }, ...groups) : null),
     input: name,
