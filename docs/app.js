@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "13";
+const APP_VERSION = "14";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -128,7 +128,7 @@ let addFields = null; // Eingabefelder des "Neue Aufgabe"-Formulars
 // Notizen
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
-let page = "tasks";               // tasks | notes | projects | resources
+let page = "tasks";               // tasks | notes | projects | areas | resources
 let noteView = { areaId: null };  // null = alle Areas
 
 // Projekte
@@ -138,6 +138,9 @@ let projectView = { archived: false };
 const sortProjects = () => projects.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
 const projectName = (id) => projects.find((p) => p.id === id)?.name;
 const projectOf = (id) => projects.find((p) => p.id === id);
+
+// Areas-Seite: null = Liste aller Areas, sonst die Ansicht einer Area
+let areaPageId = null;
 
 // Ressourcen
 let resources = [];               // nach Name sortiert
@@ -159,7 +162,7 @@ let searchPending = false;
 let searchSeq = 0;
 let searchTimer;
 const isSearching = () => searchQuery.length >= 2;
-try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects" || p === "resources") page = p; } catch { /* ohne Speicher weiter */ }
+try { const p = localStorage.getItem("page"); if (p === "notes" || p === "projects" || p === "areas" || p === "resources") page = p; } catch { /* ohne Speicher weiter */ }
 
 const areaName = (id) => areas.find((a) => a.id === id)?.name ?? "?";
 const openCount = (pred) => openTasks.filter(pred).length;
@@ -541,6 +544,7 @@ function render() {
   renderTasks();
   renderNotes();
   renderProjects();
+  renderAreas();
   renderResources();
   if (isSearching()) runSearch(); // Trefferliste nach Änderungen auffrischen
   linkPainters.forEach((paint) => paint()); // offene Verknüpfungslisten in Dialogen auffrischen
@@ -2012,6 +2016,66 @@ function renderResources() {
     : [h("li", { class: "empty" }, resourceView.archived ? "Noch nichts archiviert." : "Noch keine Ressourcen.")]));
 }
 
+// ---------- Areas (eigene Seite: Übersicht und Ansicht je Area) ----------
+function buildAreasPage() {
+  const tools = h("div", { class: "page-tools" });
+  const body = h("div");
+  return { el: h("section", {}, tools, body), tools, body };
+}
+
+function renderAreas() {
+  const n = ui.areas;
+  if (!n) return;
+  if (areaPageId && !areas.some((a) => a.id === areaPageId)) areaPageId = null;
+  const manage = h("button", { type: "button", class: "btn small", onClick: openAreasDialog }, "Areas verwalten");
+
+  if (!areas.length) {
+    n.tools.replaceChildren();
+    n.body.replaceChildren(h("div", { class: "empty" },
+      h("p", {}, "Lege zuerst deine erste Area an, zum Beispiel „Beruf“, „Gesundheit“ oder „Haushalt“."),
+      h("button", { type: "button", class: "btn primary", onClick: openAreasDialog }, "Areas verwalten")));
+    return;
+  }
+
+  // Übersicht: jede Area mit Zahlen
+  if (!areaPageId) {
+    n.tools.replaceChildren(manage);
+    const rows = areas.map((a) => {
+      const nTasks = openCount((t) => t.area_id === a.id);
+      const nProj = projects.filter((p) => p.area_id === a.id && !p.archived_at).length;
+      const nNotes = notes.filter((x) => x.area_id === a.id).length;
+      return h("li", { class: "row area-item" },
+        h("span", { class: "proj-ico", "aria-hidden": "true" }, "◎"),
+        h("button", { type: "button", class: "name", onClick: () => { areaPageId = a.id; renderAreas(); window.scrollTo({ top: 0 }); } },
+          h("span", { class: "title" }, a.name)),
+        h("div", { class: "cells" },
+          h("span", { class: "cell when" }, `${nTasks} offene Aufgaben`),
+          h("span", { class: "cell when" }, `${nProj} ${nProj === 1 ? "Projekt" : "Projekte"}`),
+          h("span", { class: "cell when" }, `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}`)));
+    });
+    n.body.replaceChildren(h("ul", { class: "list t-areas" }, thead(["", "Name", "Aufgaben", "Projekte", "Notizen"]), ...rows));
+    return;
+  }
+
+  // Ansicht einer Area: Projekte, offene Aufgaben, Notizen
+  const area = areas.find((a) => a.id === areaPageId);
+  n.tools.replaceChildren(
+    h("button", { type: "button", class: "btn small", onClick: () => { areaPageId = null; renderAreas(); } }, "← Alle Areas"),
+    h("strong", { class: "crumb" }, area.name),
+    manage);
+  const ps = projects.filter((p) => p.area_id === area.id && !p.archived_at);
+  const ts = openTasks.filter((t) => t.area_id === area.id).sort(compareOpen);
+  const ns = notes.filter((x) => x.area_id === area.id);
+  const section = (label, count, listClass, cols, rows, emptyText) => [
+    h("span", { class: "label" }, `${label} (${count})`),
+    count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint area-empty" }, emptyText),
+  ];
+  n.body.replaceChildren(
+    ...section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area."),
+    ...section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", "Tags"], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
+    ...section("Notizen", ns.length, "t-notes", ["", "Name", "Area", "Tags", "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area."));
+}
+
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
 // Die Datenbank-Funktion search_all liefert Treffer; Fundstellen sind mit «…» markiert.
 function buildSearch() {
@@ -2129,6 +2193,7 @@ function renderTabs() {
     ["tasks", "✓", "Aufgaben", openTasks.length],
     ["notes", "✎", "Notizen", notes.length],
     ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
+    ["areas", "◎", "Areas", areas.length],
     ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
   ];
   ui.tabs.replaceChildren(...nav.map(([key, icon, label, count]) => h("button", {
@@ -2141,6 +2206,7 @@ function renderTabs() {
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
   ui.projectsPage.hidden = isSearching() || page !== "projects";
+  ui.areasPage.hidden = isSearching() || page !== "areas";
   ui.resourcesPage.hidden = isSearching() || page !== "resources";
   renderSearch();
 }
@@ -2187,12 +2253,14 @@ function showApp() {
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
     notes: buildNotesPage(),
     projects: buildProjectsPage(),
+    areas: buildAreasPage(),
     resources: buildResourcesPage(),
     search: buildSearch(),
   };
   ui.tasksPage = h("section", {}, form, ui.filters, ui.list);
   ui.notesPage = ui.notes.el;
   ui.projectsPage = ui.projects.el;
+  ui.areasPage = ui.areas.el;
   ui.resourcesPage = ui.resources.el;
 
   // Seitenleiste (auf dem Handy oben) und Inhalt
@@ -2201,14 +2269,13 @@ function showApp() {
       h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben",
         h("span", { class: "version", title: "Version der App" }, "v" + APP_VERSION)),
       h("div", { class: "side-actions" },
-        h("button", { type: "button", class: "btn small ghost", onClick: openAreasDialog }, "Areas"),
         h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags"),
         h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
       ui.search.bar,
       ui.tabs),
     h("main", { class: "main" },
       h("header", { class: "page-head" }, ui.title),
-      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.resourcesPage, ui.search.page)));
+      ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page)));
   renderTabs();
 
   updateSave();

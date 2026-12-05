@@ -202,6 +202,7 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .list { list-style: none; margin: 0; padding: 0; --cols: 40px minmax(0, 1fr); }
 .list.t-tasks { --cols: 40px minmax(0, 2fr) 150px 170px 140px minmax(150px, 1fr); }
 .list.t-notes { --cols: 40px minmax(0, 2.4fr) 150px minmax(140px, 1fr) 110px; }
+.list.t-areas { --cols: 40px minmax(0, 2.4fr) 170px 140px 140px; }
 .list.t-resources { --cols: 40px minmax(0, 3fr) minmax(150px, 1fr); }
 .list.t-projects { --cols: 40px minmax(0, 2.4fr) 150px 140px minmax(150px, 1fr); }
 
@@ -359,3 +360,6 @@ span.file-name { color: var(--text); }
 .cell.area .badge.project, .cell.area .badge.resource { background: var(--tag-grey-bg); color: var(--tag-grey); }
 select.field { appearance: auto; }
 .chip:disabled { opacity: .45; cursor: default; }
+.page-tools { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 0 0 12px; }
+.page-tools .crumb { margin-right: auto; }
+.area-empty { margin: 4px 0 12px; }
