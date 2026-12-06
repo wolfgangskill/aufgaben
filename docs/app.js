@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "31";
+const APP_VERSION = "32";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1020,6 +1020,22 @@ function openEditDialog(task) {
     try { await deleteTask(task.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
   });
 
+  // Abhaken direkt hier: erst die Änderungen im Fenster speichern (auch eine neu eingestellte Wiederholung zählt), dann erledigen.
+  const isDone = task.status === "done";
+  const doneBtn = h("button", { type: "button", class: "btn small " + (isDone ? "" : "primary"),
+    onClick: async () => {
+      doneBtn.disabled = true;
+      try {
+        if (fields.isValid()) await updateTask(task.id, fields.values(), fields.tagSel());
+        const cur = taskById(task.id) ?? task;
+        dlg.close();
+        await toggleDone(cur);
+      } catch (e) {
+        toast("Nicht gespeichert: " + e.message, true);
+        doneBtn.disabled = false;
+      }
+    } }, isDone ? "↩ Wieder öffnen" : "✓ Erledigt");
+
   const links = linkSection("Verknüpfte Notizen", {
     getItems: () => (taskById(task.id)?.note_ids ?? []).map((id) => {
       const n = noteById(id);
@@ -1033,7 +1049,7 @@ function openEditDialog(task) {
   dlg.addEventListener("close", links.dispose);
 
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
-    h("h2", {}, "Aufgabe bearbeiten"),
+    h("div", { class: "dlg-head" }, h("h2", {}, "Aufgabe bearbeiten"), doneBtn),
     fields.el,
     links.el,
     h("div", { class: "row-actions" }, del,
