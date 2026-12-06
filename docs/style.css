@@ -564,3 +564,22 @@ dialog.cook::backdrop { background: var(--bg); }
 .cook-nav { flex: 1; min-height: 64px; font-size: 1.3rem; font-weight: 600; }
 .cook-nav[hidden] { display: none; }
 .cook-nav:disabled { opacity: .35; }
+
+/* ---------- Zeitleiste (Dashboard) ---------- */
+.timeline { list-style: none; margin: 4px 0 0; padding: 0 0 0 20px; position: relative; }
+.timeline::before { content: ""; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; background: var(--border-strong); }
+.tl-group { position: relative; padding: 0 0 16px 14px; min-width: 0; }
+.tl-group:last-child { padding-bottom: 0; }
+.tl-group::before { content: ""; position: absolute; left: -20px; top: 3px; width: 14px; height: 14px; box-sizing: border-box;
+  border-radius: 50%; background: var(--surface); border: 3px solid var(--primary); }
+.tl-group.today::before { background: var(--primary); }
+.tl-group.late::before { border-color: var(--danger); background: var(--danger); }
+.tl-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.tl-group.late .tl-head strong { color: var(--danger); }
+.tl-rel { color: var(--muted); font-size: .85rem; }
+.tl-item { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; width: 100%; margin-top: 6px; padding: 8px 12px; text-align: left;
+  font: inherit; color: var(--text); background: var(--field); border: 0; border-left: 4px solid var(--ac-dot, var(--border-strong)); border-radius: 8px; cursor: pointer; }
+.tl-item:hover { background: var(--hover); }
+.tl-title { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.tl-when { color: var(--danger); font-size: .85rem; white-space: nowrap; }
+.tl-place { font-size: .85rem; }

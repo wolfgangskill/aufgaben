@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "27";
+const APP_VERSION = "28";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -2460,6 +2460,41 @@ function dashCard(title, ...kids) {
   return h("section", { class: "card dash-card" }, h("h2", {}, title), ...kids);
 }
 
+// Zeitleiste: offene Aufgaben mit festem Datum, nach Tag gruppiert. Überfälliges steht oben in Rot.
+const TIMELINE_DAYS = 8; // so viele Tage (mit Aufgaben) nach heute zeigt die Karte, der Rest steht in der Aufgabenliste
+function timelineCard(today) {
+  const dated = openTasks.filter((t) => t.due_date).sort((a, b) => a.due_date.localeCompare(b.due_date) || compareOpen(a, b));
+  if (!dated.length) return dashCard("Zeitleiste", h("p", { class: "hint dash-empty" }, "Keine Aufgaben mit Datum."));
+  const t0 = startOfToday();
+  const dayName = (d) => new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === t0.getFullYear() ? undefined : "numeric" }).format(d);
+  const groups = [];
+  const late = dated.filter((t) => t.due_date < today);
+  if (late.length) groups.push({ cls: "late", label: "Überfällig", rel: late.length === 1 ? "1 Aufgabe" : `${late.length} Aufgaben`, tasks: late });
+  const upcoming = [];
+  for (const t of dated.filter((x) => x.due_date >= today)) {
+    const g = upcoming[upcoming.length - 1];
+    if (g && g.date === t.due_date) g.tasks.push(t);
+    else upcoming.push({ date: t.due_date, tasks: [t] });
+  }
+  for (const g of upcoming.slice(0, TIMELINE_DAYS)) {
+    const d = parseISO(g.date);
+    const diff = Math.round((d - t0) / 86400000);
+    groups.push({ cls: diff === 0 ? "today" : "", label: dayName(d), rel: diff === 0 ? "Heute" : diff === 1 ? "Morgen" : `in ${diff} Tagen`, tasks: g.tasks });
+  }
+  const rest = upcoming.slice(TIMELINE_DAYS).reduce((n, g) => n + g.tasks.length, 0);
+  const item = (t, isLate) => h("button", { type: "button", class: "tl-item" + placeColor(t) + " prio-" + t.priority, onClick: () => openEditDialog(t) },
+    h("span", { class: "tl-title" }, t.title),
+    isLate ? h("span", { class: "tl-when" }, dueLabel(t.due_date)) : null,
+    t.priority > 0 ? h("span", { class: "badge prio-" + t.priority }, PRIORITIES[t.priority].label) : null,
+    h("span", { class: "tl-place" }, placeBadge(t)));
+  return dashCard("Zeitleiste",
+    h("ol", { class: "timeline" }, ...groups.map((g) => h("li", { class: "tl-group " + g.cls },
+      h("div", { class: "tl-head" }, h("strong", {}, g.label), h("span", { class: "tl-rel" }, g.rel)),
+      ...g.tasks.map((t) => item(t, g.cls === "late"))))),
+    rest ? h("p", { class: "hint" }, `Danach folgen noch ${rest} ${rest === 1 ? "Aufgabe" : "Aufgaben"} mit Datum.`) : null,
+    h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
+}
+
 // Ring: offene Aufgaben je Area. Ein Segment antippen zeigt die Aufgaben dieser Area.
 function areaDonut(parts, total) {
   const R = 46, C = 2 * Math.PI * R;
@@ -2595,7 +2630,7 @@ function renderDash() {
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →"));
 
   d.replaceChildren(head, kpis, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)),
-    areaCards, resCards, urgentCard, notesCard);
+    timelineCard(today), areaCards, resCards, urgentCard, notesCard);
 }
 
 // ---------- Umschalter Aufgaben / Notizen ----------
