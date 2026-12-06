@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "26";
+const APP_VERSION = "27";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1573,13 +1573,144 @@ function openNoteDialog(note) {
   ensureTasks(noteById(note.id)?.task_ids ?? []).then(() => links.paint());
 
   dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"), pinBtn), seg, fields.el, links.el, att.el,
+    h("div", { class: "dlg-head" }, h("h2", {}, "Notiz"),
+      h("div", { class: "right" },
+        isRecipe(note) ? h("button", { type: "button", class: "btn small primary", onClick: () => openCookMode(fields.textarea.value) }, "🍳 Kochmodus") : null,
+        pinBtn)), seg, fields.el, links.el, att.el,
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
   showDialog(dlg, { focusDialog: true });
   updateSave();
   autosize(fields.textarea);
+}
+
+// ---------- Kochmodus (Rezepte: Zutaten und Schritte groß, eins nach dem anderen) ----------
+const isRecipe = (note) => !!note.resource_id && /rezept/i.test(resourceOf(note.resource_id)?.name ?? "");
+
+// Zerlegt ein Rezept in Zutaten, Schritte und Hinweise. Erwartet: "## Zutaten" und "## Zubereitung" (oder "Anleitung"),
+// Schritte als nummerierte Liste, Zwischenüberschriften mit "###". Ohne Zubereitung zeigt der Kochmodus das ganze Rezept groß.
+function parseRecipe(body) {
+  const clean = (t) => t.replace(/[*_]+/g, "").trim();
+  const intro = [];
+  const sections = [];
+  let title = "";
+  let cur = null;
+  for (const raw of body.replace(/\r/g, "").split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if (!title && (m = line.match(/^#\s+(.*)$/))) { title = clean(m[1]); continue; }
+    if ((m = line.match(/^##\s+(.*)$/))) { cur = { heading: clean(m[1]), lines: [] }; sections.push(cur); continue; }
+    (cur ? cur.lines : intro).push(line);
+  }
+  const isIng = (x) => /zutat/i.test(x.heading);
+  const isPrep = (x) => /zubereitung|anleitung/i.test(x.heading);
+  const ingSecs = sections.filter(isIng);
+  const prepSecs = sections.filter((x) => !isIng(x) && isPrep(x));
+  const infoSecs = sections.filter((x) => !isIng(x) && !isPrep(x));
+
+  const ingredients = []; // { label, items[] }
+  for (const sec of ingSecs) {
+    let group = { label: sec.heading, items: [] };
+    ingredients.push(group);
+    for (const l of sec.lines) {
+      const h3 = l.match(/^###\s+(.*)$/);
+      if (h3) { group = { label: clean(h3[1]), items: [] }; ingredients.push(group); continue; }
+      const t = l.replace(/^\s*(?:[-*]|\d+[.)])\s+/, "").trim();
+      if (t) group.items.push(t);
+    }
+  }
+
+  const steps = []; // { group, text }
+  for (const sec of prepSecs) {
+    let group = prepSecs.length > 1 ? sec.heading : "";
+    let last = null;
+    for (const l of sec.lines) {
+      const h3 = l.match(/^###\s+(.*)$/);
+      if (h3) { group = clean(h3[1]); last = null; continue; }
+      if (!l.trim()) { last = null; continue; }
+      const item = l.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)$/);
+      if (item) { last = { group, text: item[1].trim() }; steps.push(last); }
+      else if (last && /^\s+/.test(l)) last.text += " " + l.trim();
+      else { last = { group, text: l.trim() }; steps.push(last); }
+    }
+  }
+  const info = [...intro, ...infoSecs.flatMap((x) => ["", "## " + x.heading, ...x.lines])].join("\n").trim();
+  return { title, ingredients: ingredients.filter((g) => g.items.length), steps, info };
+}
+
+function openCookMode(body) {
+  const rec = parseRecipe(body);
+  const pages = [];
+  if (rec.ingredients.length || rec.info) pages.push({ kind: "ing" });
+  rec.steps.forEach((st, i) => pages.push({ kind: "step", step: st, n: i + 1 }));
+  if (!rec.steps.length) pages.splice(0, pages.length, { kind: "all" });
+  else pages.push({ kind: "done" });
+  let i = 0;
+
+  const dlg = h("dialog", { class: "cook" });
+  const bar = h("div", { class: "cook-progress" }, h("span", {}));
+  const label = h("span", { class: "cook-label" });
+  const body_ = h("div", { class: "cook-body" });
+  const back = h("button", { type: "button", class: "btn cook-nav", onClick: () => go(-1) }, "← Zurück");
+  const next = h("button", { type: "button", class: "btn primary cook-nav", onClick: () => go(1) }, "Weiter →");
+  const close = h("button", { type: "button", class: "btn cook-close", "aria-label": "Kochmodus beenden", onClick: () => dlg.close() }, "✕");
+
+  function go(d) { i = Math.max(0, Math.min(pages.length - 1, i + d)); paint(); }
+  function paint() {
+    const p = pages[i];
+    const total = rec.steps.length;
+    bar.firstChild.style.width = (pages.length > 1 ? (i / (pages.length - 1)) * 100 : 100) + "%";
+    label.textContent = p.kind === "step" ? `Schritt ${p.n} von ${total}` : p.kind === "ing" ? "Zutaten" : p.kind === "done" ? "Fertig" : "Rezept";
+    body_.replaceChildren();
+    if (p.kind === "ing") {
+      for (const g of rec.ingredients) {
+        body_.append(h("h3", { class: "cook-group" }, g.label));
+        body_.append(h("ul", { class: "cook-ing" }, ...g.items.map((t) => h("li", {},
+          h("button", { type: "button", "aria-pressed": "false", onClick: (e) => {
+            const b = e.currentTarget; b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+          } }, ...inlineNodes(t))))));
+      }
+      if (rec.info) body_.append(h("h3", { class: "cook-group" }, "Gut zu wissen"), h("div", { class: "cook-info" }, renderMarkdown(rec.info)));
+      body_.append(h("p", { class: "cook-hint" }, "Tippe eine Zutat an, wenn sie bereitliegt."));
+    } else if (p.kind === "step") {
+      body_.append(p.step.group ? h("div", { class: "cook-group" }, p.step.group) : null,
+        h("p", { class: "cook-step" }, ...inlineNodes(p.step.text)));
+    } else if (p.kind === "done") {
+      body_.append(h("p", { class: "cook-step cook-done" }, "Fertig! 🍽️"), h("p", { class: "cook-hint" }, "Guten Appetit."));
+    } else {
+      body_.append(h("div", { class: "cook-info" }, renderMarkdown(body)));
+    }
+    body_.scrollTop = 0;
+    back.disabled = i === 0;
+    next.hidden = i === pages.length - 1;
+  }
+
+  // Wischen und Tasten
+  let sx = 0, sy = 0;
+  body_.addEventListener("touchstart", (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  body_.addEventListener("touchend", (e) => {
+    const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); go(1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); }
+  });
+
+  // Bildschirm anlassen, solange gekocht wird (wenn das Gerät es kann)
+  let lock = null;
+  const keepAwake = async () => { try { lock = await navigator.wakeLock?.request("screen"); } catch { /* egal */ } };
+  const onVisible = () => { if (document.visibilityState === "visible") keepAwake(); };
+  keepAwake();
+  document.addEventListener("visibilitychange", onVisible);
+  dlg.addEventListener("close", () => { document.removeEventListener("visibilitychange", onVisible); lock?.release?.().catch(() => {}); });
+
+  dlg.append(h("div", { class: "cook-wrap" },
+    h("div", { class: "cook-top" }, h("div", { class: "cook-title" }, rec.title || "Rezept", label), close),
+    bar, body_, h("div", { class: "cook-foot" }, back, next)));
+  showDialog(dlg, { focusDialog: true });
+  paint();
 }
 
 // Seite "Notizen": Formular, Filter nach Area, Liste
