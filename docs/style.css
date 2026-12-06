@@ -613,3 +613,7 @@ dialog.cook::backdrop { background: var(--bg); }
 /* ---------- Wiederholung im Formular ---------- */
 .rep-every { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; color: var(--muted); font-size: .9rem; }
 .rep-num { width: 3.6em; min-height: 36px; padding: 4px 6px; text-align: center; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 8px; }
+
+/* ---------- Mitteilungen ---------- */
+.push-status { margin: 4px 0 12px; font-weight: 600; }
+.push-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

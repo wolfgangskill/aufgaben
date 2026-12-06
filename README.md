@@ -15,6 +15,7 @@ Persönliche Aufgabenliste und Notizen als Web-App (PWA). Jede Aufgabe und jede 
 - `supabase/10_task_details.sql` – Details an Aufgaben (mehrzeiliger Text), Suche findet sie mit.
 - `supabase/11_area_or_resource.sql` – Jede Aufgabe und Notiz gehört zu genau einer Area ODER einer Ressource (Prüfregel in der Datenbank).
 - `supabase/12_repeat.sql` – Wiederkehrende Aufgaben (Spalten `repeat_unit`, `repeat_every`).
+- `supabase/13_push.sql` – Morgen-Übersicht als Mitteilung (Tabellen `push_subscriptions`, `push_log`, Zeitplan 07:30 deutsche Zeit). Dazu die Edge Function `daily-digest` und die Secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
 - `supabase/functions/capture/` – kleine Funktion für die Schnellerfassung (Kurzbefehle).
 
 Die Daten liegen in einer privaten Supabase-Datenbank hinter einer Anmeldung.

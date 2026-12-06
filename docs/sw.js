@@ -2,7 +2,7 @@
 // Mit Internet gilt immer: zuerst beim Server nachfragen (frische Version), der Speicher ist nur die Reserve.
 // Daten (Aufgaben, Notizen) kommen immer frisch von Supabase und werden hier NICHT zwischengespeichert.
 // Nach jeder Änderung an den App-Dateien die Zahl in CACHE und in app.js (APP_VERSION) erhöhen.
-const CACHE = "aufgaben-v30";
+const CACHE = "aufgaben-v31";
 const SHELL = [
   "./",
   "index.html",
@@ -56,5 +56,27 @@ self.addEventListener("fetch", (event) => {
     } catch {
       return (await cache.match(req)) || Response.error();
     }
+  })());
+});
+
+// Mitteilungen (Morgen-Übersicht): Der Server schickt { title, body, url }. Antippen öffnet die App.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data ? event.data.text() : "" }; }
+  event.waitUntil(self.registration.showNotification(data.title || "Aufgaben", {
+    body: data.body || "",
+    icon: "icons/icon-192.png",
+    badge: "icons/icon-192.png",
+    tag: "daily-digest",
+    data: { url: data.url || "./" },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const c of all) { if ("focus" in c) { await c.focus(); return; } }
+    await self.clients.openWindow(event.notification.data?.url || "./");
   })());
 });

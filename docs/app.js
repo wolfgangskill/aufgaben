@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "30";
+const APP_VERSION = "31";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1648,6 +1648,75 @@ function openNoteDialog(note) {
   autosize(fields.textarea);
 }
 
+// ---------- Mitteilungen (Morgen-Übersicht um 07:30 per Web-Push) ----------
+const VAPID_PUBLIC_KEY = "BBRgjsCxfMwGBCdfoU0puTZVmdNMzypvlq6wO5Sw0iY31UQ1ad3V5h5OY7KfTXpV5aaKmsWVT9sjpkygQdxIsGE";
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const b64ToBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(b64.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+
+async function currentPushSub() {
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function enablePush() {
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Mitteilungen sind für diese App nicht erlaubt. Das lässt sich in den iPhone-Einstellungen unter Mitteilungen ändern.");
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription())
+    ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC_KEY) });
+  const j = sub.toJSON();
+  const { error } = await sb.from("push_subscriptions").upsert(
+    { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, device: navigator.userAgent.slice(0, 200) }, { onConflict: "endpoint" });
+  if (error) throw error;
+}
+async function disablePush() {
+  const sub = await currentPushSub();
+  if (!sub) return;
+  await sb.from("push_subscriptions").delete().eq("endpoint", sub.endpoint);
+  await sub.unsubscribe();
+}
+async function sendTestPush() {
+  const { data, error } = await sb.functions.invoke("daily-digest", { body: { test: true } });
+  if (error) throw error;
+  return data;
+}
+
+function openPushDialog() {
+  const dlg = h("dialog");
+  const status = h("p", { class: "push-status" });
+  const actions = h("div", { class: "push-actions" });
+  const note = h("p", { class: "hint" });
+  async function paint() {
+    actions.replaceChildren();
+    note.textContent = "";
+    if (!pushSupported()) {
+      status.textContent = "Dieses Gerät kann hier keine Mitteilungen empfangen.";
+      note.textContent = "Auf dem iPhone: Die App zuerst über „Teilen“ → „Zum Home-Bildschirm“ ablegen und von dort öffnen. Dafür braucht es iOS 16.4 oder neuer.";
+      return;
+    }
+    const sub = await currentPushSub();
+    const on = !!sub && Notification.permission === "granted";
+    status.textContent = on ? "Eingeschaltet: Jeden Morgen um 07:30 Uhr kommt eine Übersicht." : "Ausgeschaltet.";
+    note.textContent = "Du bekommst die Aufgaben, die heute fällig oder überfällig sind. Ist nichts fällig, kommt keine Mitteilung.";
+    if (on) {
+      actions.append(
+        h("button", { type: "button", class: "btn primary", onClick: () => run(async () => { const r = await sendTestPush(); toast(r.sent ? "Testmitteilung ist unterwegs" : "Keine Mitteilung verschickt (kein Gerät gefunden)"); }) }, "Testmitteilung senden"),
+        h("button", { type: "button", class: "btn", onClick: () => run(async () => { await disablePush(); toast("Mitteilungen ausgeschaltet"); }) }, "Ausschalten"));
+    } else {
+      actions.append(h("button", { type: "button", class: "btn primary", onClick: () => run(async () => { await enablePush(); toast("Mitteilungen eingeschaltet"); }) }, "Mitteilungen einschalten"));
+    }
+  }
+  async function run(fn) {
+    actions.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try { await fn(); } catch (e) { toast(e.message || String(e), true); }
+    paint();
+  }
+  dlg.append(h("div", { class: "sheet" },
+    h("h2", {}, "🔔 Mitteilungen"), status, actions, note,
+    h("div", { class: "row-actions" }, h("span"), h("div", { class: "right" }, h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Schließen")))));
+  showDialog(dlg, { focusDialog: true });
+  paint();
+}
+
 // ---------- Kochmodus (Rezepte: Zutaten und Schritte groß, eins nach dem anderen) ----------
 const isRecipe = (note) => !!note.resource_id && /rezept/i.test(resourceOf(note.resource_id)?.name ?? "");
 
@@ -2867,6 +2936,7 @@ function showApp() {
         h("span", { class: "version", title: "Version der App" }, "v" + APP_VERSION)),
       h("div", { class: "side-actions" },
         FEATURES.tags ? h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags") : null,
+        h("button", { type: "button", class: "btn small ghost", onClick: openPushDialog, title: "Morgen-Übersicht als Mitteilung" }, "🔔"),
         h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
       ui.search.bar,
       ui.tabs),
