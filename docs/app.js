@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "28";
+const APP_VERSION = "29";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -2460,39 +2460,141 @@ function dashCard(title, ...kids) {
   return h("section", { class: "card dash-card" }, h("h2", {}, title), ...kids);
 }
 
-// Zeitleiste: offene Aufgaben mit festem Datum, nach Tag gruppiert. Überfälliges steht oben in Rot.
-const TIMELINE_DAYS = 8; // so viele Tage (mit Aufgaben) nach heute zeigt die Karte, der Rest steht in der Aufgabenliste
+// Zeitleiste: waagrechte Linie von heute nach rechts, Überfälliges links davon. Aufgaben mit festem Datum hängen als Karten an der Linie.
+// Zoom (2 Wochen / Monat / 3 Monate / Jahr), Ziehen oder Wischen zum Blättern, Punkt oder Karte antippen öffnet die Aufgabe bzw. alle des Tages.
+const TL_ZOOMS = [
+  { key: "w2", label: "2 Wochen", days: 14, px: 110 },
+  { key: "m1", label: "Monat", days: 31, px: 48 },
+  { key: "m3", label: "3 Monate", days: 92, px: 22 },
+  { key: "y1", label: "Jahr", days: 365, px: 6 },
+];
+const tlState = { zoom: "m1", sel: null, scroll: null };
+const TL_X0 = 200, TL_CARD_W = 156, TL_CARD_H = 64, TL_GAP = 8;
+
 function timelineCard(today) {
   const dated = openTasks.filter((t) => t.due_date).sort((a, b) => a.due_date.localeCompare(b.due_date) || compareOpen(a, b));
   if (!dated.length) return dashCard("Zeitleiste", h("p", { class: "hint dash-empty" }, "Keine Aufgaben mit Datum."));
+  const old = document.querySelector(".tl-scroll"); // beim Neuzeichnen die Stelle behalten
+  if (old && tlState.scroll !== null) tlState.scroll = old.scrollLeft;
+  const zoom = TL_ZOOMS.find((z) => z.key === tlState.zoom) ?? TL_ZOOMS[1];
   const t0 = startOfToday();
-  const dayName = (d) => new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === t0.getFullYear() ? undefined : "numeric" }).format(d);
-  const groups = [];
+  const xOf = (dateStr) => TL_X0 + Math.round((parseISO(dateStr) - t0) / 86400000) * zoom.px;
+  const fmt = (d, o) => new Intl.DateTimeFormat("de-DE", o).format(d);
+  const dayName = (d) => fmt(d, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === t0.getFullYear() ? undefined : "numeric" });
+
+  // Gruppen: Überfälliges als ein Punkt links, danach je Tag ein Punkt
   const late = dated.filter((t) => t.due_date < today);
-  if (late.length) groups.push({ cls: "late", label: "Überfällig", rel: late.length === 1 ? "1 Aufgabe" : `${late.length} Aufgaben`, tasks: late });
-  const upcoming = [];
+  const groups = [];
+  if (late.length) groups.push({ key: "late", cls: "late", x: 24, label: "Überfällig", rel: late.length === 1 ? "1 Aufgabe" : `${late.length} Aufgaben`, tasks: late });
+  let beyond = 0;
   for (const t of dated.filter((x) => x.due_date >= today)) {
-    const g = upcoming[upcoming.length - 1];
-    if (g && g.date === t.due_date) g.tasks.push(t);
-    else upcoming.push({ date: t.due_date, tasks: [t] });
+    const diff = Math.round((parseISO(t.due_date) - t0) / 86400000);
+    if (diff > zoom.days) { beyond++; continue; }
+    const g = groups[groups.length - 1];
+    if (g && g.key === t.due_date) { g.tasks.push(t); continue; }
+    const d = parseISO(t.due_date);
+    groups.push({ key: t.due_date, cls: diff === 0 ? "today" : "", x: xOf(t.due_date), label: diff === 0 ? "Heute" : dayName(d),
+      rel: diff === 0 ? "" : diff === 1 ? "Morgen" : `in ${diff} Tagen`, tasks: [t] });
   }
-  for (const g of upcoming.slice(0, TIMELINE_DAYS)) {
-    const d = parseISO(g.date);
-    const diff = Math.round((d - t0) / 86400000);
-    groups.push({ cls: diff === 0 ? "today" : "", label: dayName(d), rel: diff === 0 ? "Heute" : diff === 1 ? "Morgen" : `in ${diff} Tagen`, tasks: g.tasks });
+
+  // Karten auf Bahnen verteilen (abwechselnd oberhalb/unterhalb), damit sie sich nicht überdecken
+  const lanes = { up: [], down: [] };
+  for (const g of groups) {
+    const left = g.x - 8;
+    let placed = false;
+    for (let k = 0; !placed; k++) {
+      for (const side of ["up", "down"]) {
+        if ((lanes[side][k] ?? -Infinity) + TL_GAP <= left) { g.side = side; g.lane = k; lanes[side][k] = left + TL_CARD_W; placed = true; break; }
+      }
+    }
   }
-  const rest = upcoming.slice(TIMELINE_DAYS).reduce((n, g) => n + g.tasks.length, 0);
-  const item = (t, isLate) => h("button", { type: "button", class: "tl-item" + placeColor(t) + " prio-" + t.priority, onClick: () => openEditDialog(t) },
-    h("span", { class: "tl-title" }, t.title),
-    isLate ? h("span", { class: "tl-when" }, dueLabel(t.due_date)) : null,
-    t.priority > 0 ? h("span", { class: "badge prio-" + t.priority }, PRIORITIES[t.priority].label) : null,
-    h("span", { class: "tl-place" }, placeBadge(t)));
-  return dashCard("Zeitleiste",
-    h("ol", { class: "timeline" }, ...groups.map((g) => h("li", { class: "tl-group " + g.cls },
-      h("div", { class: "tl-head" }, h("strong", {}, g.label), h("span", { class: "tl-rel" }, g.rel)),
-      ...g.tasks.map((t) => item(t, g.cls === "late"))))),
-    rest ? h("p", { class: "hint" }, `Danach folgen noch ${rest} ${rest === 1 ? "Aufgabe" : "Aufgaben"} mit Datum.`) : null,
+  const up = lanes.up.length, down = lanes.down.length;
+  const lineY = Math.max(1, up) * (TL_CARD_H + TL_GAP) + 22;
+  const stageH = lineY + 36 + (down ? 4 + down * (TL_CARD_H + TL_GAP) : 0);
+  const stageW = TL_X0 + zoom.days * zoom.px + TL_CARD_W + 40;
+
+  const stage = h("div", { class: "tl-stage", style: `width:${stageW}px;height:${stageH}px` });
+  stage.append(h("div", { class: "tl-line", style: `top:${lineY}px;left:12px;width:${stageW - 24}px` }));
+  // Heute-Linie
+  stage.append(h("div", { class: "tl-todayline", style: `left:${TL_X0}px;top:6px;height:${stageH - 12}px` }));
+
+  // Teilstriche und Beschriftung der Achse
+  const tick = (x, label, major, cls = "") => {
+    stage.append(h("div", { class: "tl-tick" + (major ? " major" : "") + cls, style: `left:${x}px;top:${lineY}px` }));
+    if (label) stage.append(h("div", { class: "tl-tlabel" + cls, style: `left:${x}px;top:${lineY + 8}px` }, label));
+  };
+  for (let i = 0; i <= zoom.days; i++) {
+    const d = addDays(t0, i), x = TL_X0 + i * zoom.px;
+    const monday = d.getDay() === 1, first = d.getDate() === 1;
+    if (i === 0) { tick(x, "Heute", true, " today"); continue; }
+    if (zoom.key === "w2") tick(x, fmt(d, { weekday: "short", day: "numeric" }) + (first ? " " + fmt(d, { month: "short" }) : ""), monday || first);
+    else if (zoom.key === "m1") tick(x, monday || first ? fmt(d, { day: "numeric", month: "short" }) : "", monday || first);
+    else if (zoom.key === "m3") { if (monday || first) tick(x, fmt(d, { day: "numeric", month: "short" }), first); }
+    else if (first) tick(x, fmt(d, { month: "short" }) + (d.getMonth() === 0 ? " " + d.getFullYear() : ""), true);
+  }
+
+  const selected = () => groups.find((g) => g.key === tlState.sel);
+  const panel = h("div", { class: "tl-panel" });
+  function paintPanel() {
+    const g = selected();
+    stage.querySelectorAll(".tl-dot").forEach((n) => n.setAttribute("aria-pressed", String(n.dataset.key === tlState.sel)));
+    if (!g) { panel.replaceChildren(h("p", { class: "hint" }, "Tippe einen Punkt oder eine Karte an. Bei einem Tag mit mehreren Aufgaben erscheint hier die ganze Liste.")); return; }
+    panel.replaceChildren(
+      h("div", { class: "tl-panel-head" }, h("strong", {}, g.label), g.rel ? h("span", { class: "tl-rel" }, g.rel) : null,
+        h("button", { type: "button", class: "btn small ghost", onClick: () => { tlState.sel = null; paintPanel(); } }, "Schließen")),
+      ...g.tasks.map((t) => h("button", { type: "button", class: "tl-item" + placeColor(t), onClick: () => openEditDialog(t) },
+        h("span", { class: "tl-title" }, t.title),
+        g.cls === "late" ? h("span", { class: "tl-when" }, dueLabel(t.due_date)) : null,
+        t.priority > 0 ? h("span", { class: "badge prio-" + t.priority }, PRIORITIES[t.priority].label) : null,
+        h("span", { class: "tl-place" }, placeBadge(t)))));
+  }
+  const pick = (g) => { if (g.tasks.length === 1) openEditDialog(g.tasks[0]); else { tlState.sel = g.key; paintPanel(); } };
+
+  for (const g of groups) {
+    const n = g.tasks.length;
+    const top = g.side === "up" ? lineY - 18 - (g.lane + 1) * (TL_CARD_H + TL_GAP) + TL_GAP : lineY + 40 + g.lane * (TL_CARD_H + TL_GAP);
+    const conTop = g.side === "up" ? top + TL_CARD_H : lineY;
+    const conH = g.side === "up" ? lineY - (top + TL_CARD_H) : top - lineY;
+    stage.append(h("div", { class: "tl-con " + g.cls, style: `left:${g.x - 1}px;top:${conTop}px;height:${conH}px` }));
+    stage.append(h("button", { type: "button", class: "tl-dot " + g.cls, "data-key": g.key, "aria-pressed": "false",
+      style: `left:${g.x}px;top:${lineY}px`, "aria-label": `${g.label}: ${n} ${n === 1 ? "Aufgabe" : "Aufgaben"}`, onClick: () => pick(g) }, n > 1 ? String(n) : ""));
+    const first = g.tasks[0];
+    stage.append(h("button", { type: "button", class: "tl-card " + g.cls + placeColor(first) + (first.priority === 2 ? " urgent" : ""),
+      style: `left:${g.x - 8}px;top:${top}px;width:${TL_CARD_W}px;height:${TL_CARD_H}px`, onClick: () => pick(g) },
+      h("span", { class: "tl-card-date" }, g.label, n > 1 ? h("span", { class: "tl-card-n" }, `${n}`) : null),
+      h("span", { class: "tl-card-title" }, first.title + (n > 1 ? ` + ${n - 1} weitere` : ""))));
+  }
+
+  const scroller = h("div", { class: "tl-scroll", tabIndex: 0, role: "group", "aria-label": "Zeitleiste, mit Pfeiltasten oder Wischen blättern" }, stage);
+  scroller.addEventListener("scroll", () => { tlState.scroll = scroller.scrollLeft; }, { passive: true });
+  scroller.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") scroller.scrollBy({ left: 240, behavior: "smooth" });
+    if (e.key === "ArrowLeft") scroller.scrollBy({ left: -240, behavior: "smooth" });
+  });
+  // Mit der Maus ziehen (Touch scrollt von selbst)
+  let drag = null, moved = false;
+  scroller.addEventListener("pointerdown", (e) => { if (e.pointerType === "mouse" && e.button === 0) { drag = { x: e.clientX, left: scroller.scrollLeft }; moved = false; } });
+  scroller.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) > 4) { moved = true; scroller.classList.add("dragging"); }
+    if (moved) scroller.scrollLeft = drag.left - dx;
+  });
+  const endDrag = () => { drag = null; scroller.classList.remove("dragging"); };
+  scroller.addEventListener("pointerup", endDrag);
+  scroller.addEventListener("pointerleave", endDrag);
+  scroller.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+
+  const todayBtn = h("button", { type: "button", class: "chip", onClick: () => scroller.scrollTo({ left: Math.max(0, TL_X0 - 90), behavior: "smooth" }) }, "Heute");
+  const zoomBtns = TL_ZOOMS.map((z) => h("button", { type: "button", class: "chip", "aria-pressed": String(z.key === zoom.key),
+    onClick: () => { tlState.zoom = z.key; tlState.scroll = null; renderDash(); } }, z.label));
+  const card = dashCard("Zeitleiste",
+    h("div", { class: "tl-controls" }, h("div", { class: "tl-zoom" }, ...zoomBtns), todayBtn),
+    scroller, panel,
+    beyond ? h("p", { class: "hint" }, `${beyond} ${beyond === 1 ? "weitere Aufgabe liegt" : "weitere Aufgaben liegen"} weiter in der Zukunft. Mit „Jahr“ siehst du mehr.`) : null,
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
+  paintPanel();
+  return card;
 }
 
 // Ring: offene Aufgaben je Area. Ein Segment antippen zeigt die Aufgaben dieser Area.
@@ -2631,6 +2733,9 @@ function renderDash() {
 
   d.replaceChildren(head, kpis, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)),
     timelineCard(today), areaCards, resCards, urgentCard, notesCard);
+  // Zeitleiste erst jetzt scrollen (sie hängt nun in der Seite): zuletzt gewählte Stelle, sonst Anfang mit Überfälligem und heute
+  const tl = d.querySelector(".tl-scroll");
+  if (tl) tl.scrollLeft = tlState.scroll ?? 0;
 }
 
 // ---------- Umschalter Aufgaben / Notizen ----------
