@@ -609,3 +609,7 @@ dialog.cook::backdrop { background: var(--bg); }
 .tl-title { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 .tl-when { color: var(--danger); font-size: .85rem; white-space: nowrap; }
 .tl-place { font-size: .85rem; }
+
+/* ---------- Wiederholung im Formular ---------- */
+.rep-every { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; color: var(--muted); font-size: .9rem; }
+.rep-num { width: 3.6em; min-height: 36px; padding: 4px 6px; text-align: center; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 8px; }

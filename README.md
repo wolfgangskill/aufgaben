@@ -14,6 +14,7 @@ Persönliche Aufgabenliste und Notizen als Web-App (PWA). Jede Aufgabe und jede 
 - `supabase/09_resources.sql` – Ressourcen (PARA) mit Archiv, ohne Area; Notizen können einer Ressource zugeordnet werden.
 - `supabase/10_task_details.sql` – Details an Aufgaben (mehrzeiliger Text), Suche findet sie mit.
 - `supabase/11_area_or_resource.sql` – Jede Aufgabe und Notiz gehört zu genau einer Area ODER einer Ressource (Prüfregel in der Datenbank).
+- `supabase/12_repeat.sql` – Wiederkehrende Aufgaben (Spalten `repeat_unit`, `repeat_every`).
 - `supabase/functions/capture/` – kleine Funktion für die Schnellerfassung (Kurzbefehle).
 
 Die Daten liegen in einer privaten Supabase-Datenbank hinter einer Anmeldung.

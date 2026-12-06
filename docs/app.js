@@ -6,12 +6,12 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "29";
+const APP_VERSION = "30";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
-const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, completed_at, created_at, updated_at";
+const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, repeat_unit, repeat_every, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
@@ -119,6 +119,34 @@ function dueLabel(str) {
   if (diff > 1 && diff < 7) return new Intl.DateTimeFormat("de-DE", { weekday: "long" }).format(d);
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return new Intl.DateTimeFormat("de-DE", { day: "numeric", month: "short", year: sameYear ? undefined : "numeric" }).format(d);
+}
+
+// ---------- Wiederholung ----------
+const REPEAT_UNITS = [
+  { key: "day", label: "Täglich", every: "Tage" },
+  { key: "week", label: "Wöchentlich", every: "Wochen" },
+  { key: "month", label: "Monatlich", every: "Monate" },
+  { key: "year", label: "Jährlich", every: "Jahre" },
+];
+function repeatLabel(t) {
+  const u = REPEAT_UNITS.find((x) => x.key === t.repeat_unit);
+  if (!u) return "";
+  return t.repeat_every > 1 ? `Alle ${t.repeat_every} ${u.every}` : u.label;
+}
+// Nächster Termin: erster Termin der Reihe (Fälligkeit + n mal Abstand), der nach heute liegt.
+// Monate und Jahre behalten den Tag des Monats (31. wird im Februar der 28./29.).
+function nextRepeatDate(dueStr, unit, every, todayStr) {
+  const base = parseISO(dueStr);
+  const step = (k) => {
+    if (unit === "day") return addDays(base, k * every);
+    if (unit === "week") return addDays(base, k * every * 7);
+    const months = unit === "month" ? k * every : k * every * 12;
+    const last = new Date(base.getFullYear(), base.getMonth() + months + 1, 0).getDate();
+    return new Date(base.getFullYear(), base.getMonth() + months, Math.min(base.getDate(), last));
+  };
+  let k = 1;
+  while (iso(step(k)) <= todayStr) k++;
+  return iso(step(k));
 }
 
 // ---------- Zustand ----------
@@ -356,17 +384,36 @@ async function deleteTask(id) {
 async function toggleDone(task) {
   const next = task.status === "done" ? "open" : "done";
   const before = { ...task };
+  const repeating = next === "done" && task.repeat_unit && task.due_date;
   applyTask({ ...task, status: next, completed_at: next === "done" ? new Date().toISOString() : null });
   render();
-  const { data, error } = await sb.from("tasks").update({ status: next }).eq("id", task.id).select(TASK_COLS).single();
-  if (error) {
+  let created = null;
+  try {
+    if (repeating) {
+      // Erst die nächste Aufgabe anlegen; klappt das nicht, bleibt die alte unverändert offen.
+      const due = nextRepeatDate(task.due_date, task.repeat_unit, task.repeat_every, iso(startOfToday()));
+      const ins = await sb.from("tasks").insert({
+        title: task.title, details: task.details, area_id: task.area_id, resource_id: task.resource_id, project_id: task.project_id,
+        priority: task.priority, due_date: due, repeat_unit: task.repeat_unit, repeat_every: task.repeat_every,
+      }).select(TASK_COLS).single();
+      if (ins.error) throw ins.error;
+      created = ins.data;
+    }
+    // Die erledigte Aufgabe verliert die Wiederholung; sie lebt in der neuen weiter.
+    const patch = repeating ? { status: next, repeat_unit: null, repeat_every: null } : { status: next };
+    const { data, error } = await sb.from("tasks").update(patch).eq("id", task.id).select(TASK_COLS).single();
+    if (error) {
+      if (created) await sb.from("tasks").delete().eq("id", created.id);
+      throw error;
+    }
+    applyTask({ ...data, tag_ids: task.tag_ids ?? [] });
+    if (created) { applyTask({ ...created, tag_ids: [] }); toast("Erledigt. Nächste Aufgabe: " + dueLabel(created.due_date)); }
+    render();
+  } catch (e) {
     applyTask(before);
     render();
-    toast("Nicht gespeichert: " + error.message, true);
-    return;
+    toast("Nicht gespeichert: " + e.message, true);
   }
-  applyTask({ ...data, tag_ids: task.tag_ids ?? [] });
-  render();
 }
 
 // ---------- Tag-Auswahl (für Aufgaben und Notizen) ----------
@@ -466,6 +513,8 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
     projectId: init.project_id ?? null,
     due: init.due_date ?? null,
     priority: init.priority ?? 0,
+    repUnit: init.repeat_unit ?? null,
+    repEvery: init.repeat_every ?? 1,
   };
   const input = h("input", {
     type: "text", class: "text-input", placeholder: "Neue Aufgabe …", value: init.title ?? "",
@@ -483,6 +532,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
   const areaBox = h("div", { class: "chips", role: "group", "aria-label": "Area" });
   const dueBox = h("div", { class: "chips", role: "group", "aria-label": "Fällig" });
   const prioBox = h("div", { class: "chips", role: "group", "aria-label": "Dringlichkeit" });
+  const repBox = h("div", { class: "chips", role: "group", "aria-label": "Wiederholen" });
 
   // Wählt etwas aus und regelt den Fokus: Maus am Mac -> zurück ins Textfeld (dann genügt Enter),
   // Touch -> Tastatur bleibt zu, Tastaturbedienung -> Fokus bleibt auf dem gewählten Button.
@@ -510,12 +560,12 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
     const opts = dueOptions();
     const quick = opts.map((o, i) => h("button", {
       type: "button", class: "chip", "aria-pressed": String(s.due === o.value),
-      onClick: choose(() => { s.due = s.due === o.value ? null : o.value; }, dueBox, i),
+      onClick: choose(() => { s.due = s.due === o.value ? null : o.value; if (!s.due) s.repUnit = null; }, dueBox, i),
     }, o.label));
     const custom = s.due && !opts.some((o) => o.value === s.due);
     const dateInput = h("input", {
       type: "date", value: s.due ?? "", "aria-label": "Datum wählen",
-      onChange: (e) => { s.due = e.target.value || null; paint(); onChange?.(); },
+      onChange: (e) => { s.due = e.target.value || null; if (!s.due) s.repUnit = null; paint(); onChange?.(); },
     });
     quick.push(h("label", { class: "chip", "aria-pressed": String(!!custom) },
       custom ? dueLabel(s.due) : "Datum wählen …", dateInput));
@@ -525,6 +575,17 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
       type: "button", class: "chip prio-" + p.value, "aria-pressed": String(s.priority === p.value),
       onClick: choose(() => { s.priority = p.value; }, prioBox, i),
     }, p.label)));
+    repBox.replaceChildren(
+      h("button", { type: "button", class: "chip", "aria-pressed": String(!s.repUnit),
+        onClick: choose(() => { s.repUnit = null; }, repBox, 0) }, "Nie"),
+      ...REPEAT_UNITS.map((u, i) => h("button", { type: "button", class: "chip", "aria-pressed": String(s.repUnit === u.key),
+        onClick: choose(() => { s.repUnit = u.key; if (!s.due) s.due = iso(startOfToday()); }, repBox, i + 1) }, u.label)));
+    if (s.repUnit) {
+      const u = REPEAT_UNITS.find((x) => x.key === s.repUnit);
+      const num = h("input", { type: "number", min: 1, max: 99, value: String(s.repEvery), class: "rep-num", "aria-label": "Wie oft",
+        onInput: (e) => { const n = Math.round(Number(e.target.value)); s.repEvery = n >= 1 && n <= 99 ? n : 1; onChange?.(); } });
+      repBox.append(h("span", { class: "rep-every" }, "alle ", num, " ", u.every));
+    }
     picker?.repaint();
     projPick?.paint();
   }
@@ -538,13 +599,14 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
     input,
     details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
     h("div", { class: "fgrid" },
-      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
+      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Wiederholen", repBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
 
   return {
     el, input, repaint: paint,
     isValid: () => input.value.trim() !== "" && !!(s.areaId || s.resourceId),
     values: () => ({
       title: input.value.trim(), area_id: s.areaId, resource_id: s.resourceId, project_id: s.projectId, due_date: s.due, priority: s.priority,
+      repeat_unit: s.due ? s.repUnit : null, repeat_every: s.due && s.repUnit ? s.repEvery : null,
       ...(details ? { details: details.value.trim() || null } : {}),
     }),
     tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
@@ -660,6 +722,7 @@ function taskRow(task) {
   const tagNodes = (FEATURES.tags ? (task.tag_ids ?? []) : []).map((id) => tagBadge(tagLabel(id)));
   if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
   if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
+  if (task.repeat_unit) tagNodes.push(h("span", { class: "badge", title: "Wiederholt sich" }, "🔁 " + repeatLabel(task)));
 
   return h("li", { class: `row task prio-${task.priority}` + placeColor(task) + (task.status === "done" ? " done" : "") },
     h("button", {
@@ -2562,7 +2625,7 @@ function timelineCard(today) {
     stage.append(h("button", { type: "button", class: "tl-card " + g.cls + placeColor(first) + (first.priority === 2 ? " urgent" : ""),
       style: `left:${g.x - 8}px;top:${top}px;width:${TL_CARD_W}px;height:${TL_CARD_H}px`, onClick: () => pick(g) },
       h("span", { class: "tl-card-date" }, g.label, n > 1 ? h("span", { class: "tl-card-n" }, `${n}`) : null),
-      h("span", { class: "tl-card-title" }, first.title + (n > 1 ? ` + ${n - 1} weitere` : ""))));
+      h("span", { class: "tl-card-title" }, (first.repeat_unit ? "🔁 " : "") + first.title + (n > 1 ? ` + ${n - 1} weitere` : ""))));
   }
 
   const scroller = h("div", { class: "tl-scroll", tabIndex: 0, role: "group", "aria-label": "Zeitleiste, mit Pfeiltasten oder Wischen blättern" }, stage);
