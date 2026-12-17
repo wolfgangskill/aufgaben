@@ -6,32 +6,27 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "38";
+const APP_VERSION = "39";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
 const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, repeat_unit, repeat_every, next_task_id, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
-// Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
-const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
-const NOTE_SEL = NOTE_COLS + ", note_tags(tag_id), note_tasks(task_id), attachments(id, file_name, mime_type, size_bytes, storage_path)";
-// Aus der Antwort der Datenbank wird ein Eintrag mit einfacher Liste tag_ids.
-const normTask = ({ task_tags, note_tasks, ...r }) => ({
-  ...r, tag_ids: (task_tags ?? []).map((x) => x.tag_id), note_ids: (note_tasks ?? []).map((x) => x.note_id),
+// Mit eingebetteten Verknüpfungen (ein Aufruf liefert Eintrag und seine verknüpften Notizen bzw. Aufgaben).
+const TASK_SEL = TASK_COLS + ", note_tasks(note_id)";
+const NOTE_SEL = NOTE_COLS + ", note_tasks(task_id), attachments(id, file_name, mime_type, size_bytes, storage_path)";
+// Aus der Antwort der Datenbank wird ein Eintrag mit einfachen Listen der verknüpften ids.
+const normTask = ({ note_tasks, ...r }) => ({
+  ...r, note_ids: (note_tasks ?? []).map((x) => x.note_id),
 });
-const normNote = ({ note_tags, note_tasks, attachments, ...r }) => ({
-  ...r, tag_ids: (note_tags ?? []).map((x) => x.tag_id), task_ids: (note_tasks ?? []).map((x) => x.task_id),
+const normNote = ({ note_tasks, attachments, ...r }) => ({
+  ...r, task_ids: (note_tasks ?? []).map((x) => x.task_id),
   files: attachments ?? [],
 });
 
-// Schalter für optionale Bereiche. false = in der Oberfläche ausgeblendet (Daten und Code bleiben erhalten).
-// Zum Wiedereinschalten auf true setzen, APP_VERSION und CACHE in sw.js erhöhen und hochladen.
-const FEATURES = { projects: false, resources: true, tags: false };
-const COL_TAGS = FEATURES.tags ? "Tags" : ""; // Spaltenüberschrift; die Spalte zeigt auch 🔗 📎 📝
-
-// Projekte (PARA): gehören zu genau einer Area; archiviert = archived_at gesetzt.
-const PROJECT_COLS = "id, area_id, name, goal, due_date, folder, archived_at, created_at, updated_at";
+// Schalter für optionale Bereiche. (Tags und Projekte wurden entfernt; ihre Tabellen und Daten liegen unverändert bei Supabase und in der Sicherung.)
+const FEATURES = { resources: true };
 
 // Ressourcen (PARA): Wissenssammlungen ohne Area; archiviert = archived_at gesetzt.
 const RESOURCE_COLS = "id, name, description, folder, archived_at, created_at, updated_at";
@@ -163,16 +158,8 @@ let ui = {};          // Verweise auf Bereiche der Oberfläche
 // Notizen
 let notes = [];
 let notesError = null;            // Meldung, falls die Tabelle "notes" nicht erreichbar ist
-let page = "dash";                // dash | tasks | notes | projects | areas | resources (die App startet immer mit der Übersicht)
+let page = "dash";                // dash | tasks | notes | areas | resources (die App startet immer mit der Übersicht)
 let noteView = { areaId: null, resourceId: null }; // beide null = alle
-
-// Projekte
-let projects = [];                // nach Name sortiert
-let projectsError = null;
-let projectView = { archived: false };
-const sortProjects = () => projects.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
-const projectName = (id) => projects.find((p) => p.id === id)?.name;
-const projectOf = (id) => projects.find((p) => p.id === id);
 
 // Areas-Seite: null = Liste aller Areas, sonst die Ansicht einer Area
 let areaPageId = null;
@@ -184,12 +171,6 @@ let resourceView = { archived: false };
 let resourcePageId = null;
 const sortResources = () => resources.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
 const resourceOf = (id) => resources.find((r) => r.id === id);
-
-// Tags
-let tags = [];                    // [{ id, name }], nach Name sortiert
-let tagsError = null;
-const sortTags = () => tags.sort((a, b) => a.name.localeCompare(b.name, "de", { sensitivity: "base" }));
-const tagLabel = (id) => "#" + (tags.find((t) => t.id === id)?.name ?? "?");
 
 // Suche
 let searchQuery = "";
@@ -297,8 +278,8 @@ async function showOffline() {
     const snap = await idbGet("snapshot");
     if (snap) {
       areas = snap.areas ?? []; openTasks = snap.openTasks ?? []; doneTasks = snap.doneTasks ?? []; notes = snap.notes ?? [];
-      tags = snap.tags ?? []; projects = snap.projects ?? []; resources = snap.resources ?? [];
-      sortTags(); sortProjects(); sortResources();
+      resources = snap.resources ?? [];
+      sortResources();
       dataTime = snap.savedAt ?? null;
     } else {
       toast("Keine Verbindung, und es gibt noch keine gespeicherten Daten.", true);
@@ -319,8 +300,6 @@ const loadAll = () => Promise.all([
   sb.from("tasks").select(TASK_SEL).eq("status", "open"),
   sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
   sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
-  sb.from("tags").select("id, name"),
-  sb.from("projects").select(PROJECT_COLS),
   sb.from("resources").select(RESOURCE_COLS),
 ]);
 
@@ -333,19 +312,13 @@ async function load() {
     else toast("Laden fehlgeschlagen: " + err.message, true);
     return;
   }
-  const [a, o, d, nt, tg, pr, rs] = res;
+  const [a, o, d, nt, rs] = res;
   areas = a.data;
   openTasks = o.data.map(normTask);
   doneTasks = d.data.map(normTask);
-  // Notizen und Tags getrennt behandeln: Fehlen die Tabellen, sollen die Aufgaben trotzdem funktionieren.
+  // Notizen und Ressourcen getrennt behandeln: Fehlen die Tabellen, sollen die Aufgaben trotzdem funktionieren.
   notesError = nt.error ? nt.error.message : null;
   notes = nt.error ? [] : nt.data.map(normNote).sort(compareNotes);
-  tagsError = tg.error ? tg.error.message : null;
-  tags = tg.error ? [] : tg.data;
-  sortTags();
-  projectsError = pr.error ? pr.error.message : null;
-  projects = pr.error ? [] : pr.data;
-  sortProjects();
   resourcesError = rs.error ? rs.error.message : null;
   resources = rs.error ? [] : rs.data;
   sortResources();
@@ -353,82 +326,21 @@ async function load() {
   if (view.type === "resource" && !resources.some((x) => x.id === view.resourceId)) view = { type: "open", areaId: null };
   offline = false;
   dataTime = Date.now();
-  idbSet("snapshot", { savedAt: dataTime, areas, openTasks, doneTasks, notes, tags, projects, resources }); // Kopie fürs Ansehen ohne Internet
+  idbSet("snapshot", { savedAt: dataTime, areas, openTasks, doneTasks, notes, resources }); // Kopie fürs Ansehen ohne Internet
   render();
 }
 
-// ---------- Tags: anlegen, auflösen, mit Einträgen verknüpfen ----------
-// Liefert den Tag mit diesem Namen (ohne Unterschied zwischen Groß und Klein); legt ihn an, falls er fehlt.
-async function ensureTag(name) {
-  const find = () => tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
-  let t = find();
-  if (t) return t;
-  const { data, error } = await sb.from("tags").insert({ name }).select("id, name").single();
-  if (error) {
-    if (error.code === "23505") { // gibt es schon (z. B. auf einem anderen Gerät angelegt)
-      const r = await sb.from("tags").select("id, name");
-      if (!r.error) { tags = r.data; sortTags(); t = find(); if (t) return t; }
-    }
-    throw error;
-  }
-  tags.push(data);
-  sortTags();
-  return data;
-}
-
-// Auswahl aus dem Tag-Feld (bestehende ids plus neue Namen) in eine Liste von ids umwandeln.
-async function resolveTags(sel) {
-  const ids = new Set(sel.ids);
-  for (const name of sel.fresh) ids.add((await ensureTag(name)).id);
-  return [...ids];
-}
-
-// Gleicht die Verknüpfungen eines Eintrags mit der neuen Auswahl ab (nur Unterschiede werden geschrieben).
-async function syncTags(kind, itemId, newIds, oldIds) {
-  const table = kind === "task" ? "task_tags" : "note_tags";
-  const col = kind === "task" ? "task_id" : "note_id";
-  const add = newIds.filter((x) => !oldIds.includes(x));
-  const del = oldIds.filter((x) => !newIds.includes(x));
-  if (add.length) {
-    const { error } = await sb.from(table).insert(add.map((tag_id) => ({ [col]: itemId, tag_id })));
-    if (error) throw error;
-  }
-  if (del.length) {
-    const { error } = await sb.from(table).delete().eq(col, itemId).in("tag_id", del);
-    if (error) throw error;
-  }
-}
-
-async function createTask(values, tagSel) {
+async function createTask(values) {
   const { data, error } = await sb.from("tasks").insert(values).select(TASK_COLS).single();
   if (error) throw error;
-  let ids = [];
-  try {
-    if (tagSel) { ids = await resolveTags(tagSel); await syncTags("task", data.id, ids, []); }
-  } catch (e) {
-    applyTask({ ...data, tag_ids: [] }); render();
-    throw new Error("Aufgabe gespeichert, aber Tags nicht: " + e.message);
-  }
-  applyTask({ ...data, tag_ids: ids });
+  applyTask(data);
   render();
 }
 
-async function updateTask(id, patch, tagSel) {
-  const old = [...openTasks, ...doneTasks].find((t) => t.id === id);
+async function updateTask(id, patch) {
   const { data, error } = await sb.from("tasks").update(patch).eq("id", id).select(TASK_COLS).single();
   if (error) throw error;
-  let ids = old?.tag_ids ?? [];
-  if (tagSel) {
-    try {
-      const wanted = await resolveTags(tagSel);
-      await syncTags("task", id, wanted, ids);
-      ids = wanted;
-    } catch (e) {
-      applyTask({ ...data, tag_ids: ids }); render();
-      throw new Error("Änderung gespeichert, aber Tags nicht: " + e.message);
-    }
-  }
-  applyTask({ ...data, tag_ids: ids });
+  applyTask(data);
   render();
 }
 
@@ -487,7 +399,7 @@ async function toggleDone(task) {
         ...(dropNext && task.due_date ? { repeat_unit: dropNext.repeat_unit, repeat_every: dropNext.repeat_every } : {}) };
       const { data, error } = await sb.from("tasks").update(patch).eq("id", task.id).select(TASK_COLS).single();
       if (error) throw error;
-      applyTask({ ...data, tag_ids: task.tag_ids ?? [] });
+      applyTask(data);
       if (dropNext) {
         const del = await sb.from("tasks").delete().eq("id", dropNext.id);
         if (del.error) toast("Wieder geöffnet, aber die nächste Aufgabe ließ sich nicht entfernen: " + del.error.message, true);
@@ -518,8 +430,8 @@ async function toggleDone(task) {
       if (created) await sb.from("tasks").delete().eq("id", created.id);
       throw error;
     }
-    applyTask({ ...data, tag_ids: task.tag_ids ?? [] });
-    if (created) { applyTask({ ...created, tag_ids: [] }); toast("Erledigt. Nächste Aufgabe: " + dueLabel(created.due_date)); }
+    applyTask(data);
+    if (created) { applyTask(created); toast("Erledigt. Nächste Aufgabe: " + dueLabel(created.due_date)); }
     render();
   } catch (e) {
     applyTask(before);
@@ -528,86 +440,8 @@ async function toggleDone(task) {
   }
 }
 
-// ---------- Tag-Auswahl (für Aufgaben und Notizen) ----------
-// Bestehende Tags antippen = ein/aus. Neuer Tag: Namen tippen, Enter oder Komma. Neue Tags werden erst beim Speichern angelegt.
-function tagPicker(initIds, onChange) {
-  const sel = new Set(initIds ?? []);
-  const fresh = [];
-  const box = h("div", { class: "chips", role: "group", "aria-label": "Tags" });
-  const input = h("input", {
-    type: "text", class: "tag-input", placeholder: "Neuer Tag …", maxlength: 40, autocomplete: "off",
-    "aria-label": "Neuen Tag hinzufügen", enterkeyhint: "done",
-    onKeydown: (e) => {
-      if ((e.key === "Enter" || e.key === ",") && !e.isComposing) { e.preventDefault(); e.stopPropagation(); addFresh(); }
-    },
-  });
-
-  function addFresh() {
-    const name = input.value.replace(/,/g, "").trim().replace(/^#+/, "");
-    input.value = "";
-    if (!name) return;
-    const existing = tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
-    if (existing) sel.add(existing.id);
-    else if (!fresh.some((f) => f.toLowerCase() === name.toLowerCase())) fresh.push(name);
-    paint();
-    onChange?.();
-  }
-
-  function paint() {
-    for (const id of [...sel]) if (!tags.some((t) => t.id === id)) sel.delete(id);
-    box.replaceChildren(
-      ...tags.map((t) => h("button", {
-        type: "button", class: "chip tagchip", "aria-pressed": String(sel.has(t.id)),
-        onClick: () => { if (sel.has(t.id)) sel.delete(t.id); else sel.add(t.id); paint(); onChange?.(); },
-      }, "#" + t.name)),
-      ...fresh.map((n, i) => h("button", {
-        type: "button", class: "chip tagchip", "aria-pressed": "true", title: "Neuer Tag, wird beim Speichern angelegt",
-        onClick: () => { fresh.splice(i, 1); paint(); onChange?.(); },
-      }, "#" + n + " (neu)")),
-      input);
-  }
-  paint();
-
-  return {
-    el: box, repaint: paint,
-    // Auswahl für das Speichern; ein noch nicht mit Enter bestätigter Text im Feld zählt mit.
-    selection: () => {
-      addFresh();
-      return { ids: [...sel], fresh: [...fresh] };
-    },
-  };
-}
-
 // Eine beschriftete Gruppe in den Formularen.
 const fgroup = (label, box) => h("div", { class: "fg" }, h("span", { class: "label" }, label), box);
-
-// Auswahl "Projekt (optional)" für Aufgaben und Notizen. Wählt man ein Projekt, wird dessen Area übernommen.
-// Ist eine Area gewählt, zeigt die Liste nur deren Projekte. Ohne Projekte bleibt die Gruppe unsichtbar.
-function projectPicker(s, onChange, repaintAll) {
-  const sel = h("select", {
-    class: "field", "aria-label": "Projekt",
-    onChange: () => {
-      s.projectId = sel.value || null;
-      const p = projectOf(s.projectId);
-      if (p) s.areaId = p.area_id;
-      repaintAll();
-      onChange?.();
-    },
-  });
-  const el = fgroup("Projekt (optional)", sel);
-  function paint() {
-    if (s.projectId && !projectOf(s.projectId)) s.projectId = null;
-    const list = projects.filter((p) => (!p.archived_at || p.id === s.projectId) && (!s.areaId || p.area_id === s.areaId));
-    el.hidden = !FEATURES.projects || !projects.length;
-    sel.replaceChildren(
-      h("option", { value: "" }, "Kein Projekt"),
-      ...list.map((p) => h("option", { value: p.id },
-        p.name + (s.areaId ? "" : " (" + areaName(p.area_id) + ")") + (p.archived_at ? " · archiviert" : ""))));
-    sel.value = s.projectId ?? "";
-  }
-  paint();
-  return { el, paint };
-}
 
 // Beim Bearbeiten steht nur die gewählte Area/Ressource da, mit "Ändern" lassen sich alle zeigen.
 function collapsePlace(chips, isOpen, expand) {
@@ -622,7 +456,6 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
   const s = {
     areaId: init.area_id ?? null,
     resourceId: init.resource_id ?? null,
-    projectId: init.project_id ?? null,
     due: init.due_date ?? null,
     priority: init.priority ?? 0,
     repUnit: init.repeat_unit ?? null,
@@ -662,10 +495,10 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
 
     const placeChips = [...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; if (compact) placeOpen = false; }, areaBox, i),
+      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (compact) placeOpen = false; }, areaBox, i),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; if (compact) placeOpen = false; }, areaBox, areas.length + j),
+      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; if (compact) placeOpen = false; }, areaBox, areas.length + j),
     }, "◆ " + r.name))];
     areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
 
@@ -698,11 +531,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
         onInput: (e) => { const n = Math.round(Number(e.target.value)); s.repEvery = n >= 1 && n <= 99 ? n : 1; onChange?.(); } });
       repBox.append(h("span", { class: "rep-every" }, "alle ", num, " ", u.every));
     }
-    picker?.repaint();
-    projPick?.paint();
   }
-  const picker = tagPicker(init.tag_ids, onChange);
-  const projPick = projectPicker(s, onChange, () => paint());
   paint();
 
   // Jede Auswahl ist eine Gruppe; im breiten Formular stehen die Gruppen nebeneinander.
@@ -711,17 +540,16 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
     input,
     details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
     h("div", { class: "fgrid" },
-      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el, group("Fällig", dueBox), group("Wiederholen", repBox), group("Dringlichkeit", prioBox), FEATURES.tags ? group("Tags", picker.el) : null));
+      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), group("Fällig", dueBox), group("Wiederholen", repBox), group("Dringlichkeit", prioBox)));
 
   return {
     el, input, repaint: paint,
     isValid: () => input.value.trim() !== "" && !!(s.areaId || s.resourceId),
     values: () => ({
-      title: input.value.trim(), area_id: s.areaId, resource_id: s.resourceId, project_id: s.projectId, due_date: s.due, priority: s.priority,
+      title: input.value.trim(), area_id: s.areaId, resource_id: s.resourceId, due_date: s.due, priority: s.priority,
       repeat_unit: s.due ? s.repUnit : null, repeat_every: s.due && s.repUnit ? s.repEvery : null,
       ...(details ? { details: details.value.trim() || null } : {}),
     }),
-    tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
   };
 }
 
@@ -753,7 +581,6 @@ function render() {
   renderDash();
   renderTasks();
   renderNotes();
-  renderProjects();
   renderAreas();
   renderResources();
   if (isSearching()) runSearch(); // Trefferliste nach Änderungen auffrischen
@@ -802,7 +629,7 @@ function renderTasks() {
       view.type === "done" ? "Noch nichts erledigt." : "Keine offenen Aufgaben. 🎉"));
     return;
   }
-  const head = thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]);
+  const head = thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", ""]);
   // Offene Listen nach Fälligkeit gruppieren (Überfällig, Heute, Diese Woche, …); die Gruppen lassen sich einklappen.
   if (["open", "today", "area", "resource"].includes(view.type)) {
     const rows = [head];
@@ -832,24 +659,6 @@ function revealActiveChip(bar) {
   else if (r > v + w) bar.scrollLeft = r - w + 40;
 }
 
-// Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
-const projectBadge = (id) => (projectName(id) ? h("span", { class: "badge project", title: "Projekt" }, "▸ " + projectName(id)) : null);
-
-// Tag-Etikett in Listen: Antippen sucht nach allem mit diesem Tag. Es ist ein span (kein button), weil es in einem button steht.
-function tagBadge(label) {
-  const go = (e) => { e.stopPropagation(); e.preventDefault(); searchByTag(label.replace(/^#/, "")); };
-  return h("span", {
-    class: "badge tag", role: "button", tabindex: "0", title: "Alles mit diesem Tag zeigen",
-    onClick: go, onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") go(e); },
-  }, label);
-}
-
-function searchByTag(name) {
-  ui.search.input.value = "#" + name;
-  runSearch();
-  window.scrollTo({ top: 0 });
-}
-
 // Kopfzeile der Tabelle (nur auf breiten Bildschirmen sichtbar).
 function thead(cols) {
   return h("li", { class: "thead", "aria-hidden": "true" }, ...cols.map((c) => h("span", {}, c)));
@@ -859,10 +668,10 @@ function thead(cols) {
 // Auf dem Handy stehen die Zellen unter dem Namen, auf breiten Bildschirmen jede in ihrer Spalte.
 function taskRow(task) {
   const overdue = task.status === "open" && task.due_date && task.due_date < iso(startOfToday());
-  const tagNodes = (FEATURES.tags ? (task.tag_ids ?? []) : []).map((id) => tagBadge(tagLabel(id)));
-  if ((task.note_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
-  if (task.details) tagNodes.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
-  if (task.repeat_unit) tagNodes.push(h("span", { class: "badge", title: "Wiederholt sich" }, "🔁 " + repeatLabel(task)));
+  const extras = [];
+  if ((task.note_ids ?? []).length) extras.push(h("span", { class: "badge", title: "Verknüpfte Notizen" }, "🔗 " + task.note_ids.length));
+  if (task.details) extras.push(h("span", { class: "badge", title: "Hat Details" }, "📝"));
+  if (task.repeat_unit) extras.push(h("span", { class: "badge", title: "Wiederholt sich" }, "🔁 " + repeatLabel(task)));
 
   return h("li", { class: `row task prio-${task.priority}` + placeColor(task) + (task.status === "done" ? " done" : "") },
     h("button", {
@@ -874,12 +683,12 @@ function taskRow(task) {
       h("span", { class: "title" }, task.title),
       task.details ? h("span", { class: "excerpt" }, task.details.replace(/\s+/g, " ").slice(0, 160)) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, placeBadge(task), projectBadge(task.project_id)),
+      h("span", { class: "cell area" }, placeBadge(task)),
       h("span", { class: "cell due" }, task.due_date
         ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(task.due_date)) : null),
       h("span", { class: "cell prio" }, task.priority > 0
         ? h("span", { class: "badge prio-" + task.priority }, PRIORITIES[task.priority].label) : null),
-      h("span", { class: "cell tags" }, ...tagNodes)));
+      h("span", { class: "cell tags" }, ...extras)));
 }
 
 // ---------- Verknüpfungen Notiz <-> Aufgabe ----------
@@ -1148,7 +957,7 @@ function openEditDialog(task) {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      await updateTask(task.id, fields.values(), fields.tagSel());
+      await updateTask(task.id, fields.values());
       dlg.close();
     } catch (e) {
       toast("Nicht gespeichert: " + e.message, true);
@@ -1166,7 +975,7 @@ function openEditDialog(task) {
     onClick: async () => {
       doneBtn.disabled = true;
       try {
-        if (fields.isValid()) await updateTask(task.id, fields.values(), fields.tagSel());
+        if (fields.isValid()) await updateTask(task.id, fields.values());
         const cur = taskById(task.id) ?? task;
         dlg.close();
         await toggleDone(cur);
@@ -1213,7 +1022,7 @@ function openNewTaskDialog() {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      await createTask(fields.values(), fields.tagSel());
+      await createTask(fields.values());
       dlg.close();
       toast("Gespeichert");
     } catch (e) {
@@ -1231,64 +1040,6 @@ function openNewTaskDialog() {
   showDialog(dlg);
   updateSave();
   fields.input.focus();
-}
-
-// ---------- Dialog: Tags verwalten (umbenennen, löschen) ----------
-function openTagsDialog() {
-  const dlg = h("dialog");
-  const body = h("div", { class: "sheet" });
-  dlg.append(body);
-  // Anzahl der Einträge je Tag (nur geladene Einträge; sehr alte erledigte Aufgaben können fehlen)
-  const uses = (id) => [...openTasks, ...doneTasks, ...notes].filter((x) => (x.tag_ids ?? []).includes(id)).length;
-
-  async function rename(tag, input) {
-    const name = input.value.trim().replace(/^#+/, "");
-    if (!name || name === tag.name) { input.value = tag.name; return; }
-    const { error } = await sb.from("tags").update({ name }).eq("id", tag.id);
-    if (error) {
-      toast(error.code === "23505" ? "Diesen Tag gibt es schon." : "Nicht umbenannt: " + error.message, true);
-      input.value = tag.name;
-      return;
-    }
-    tag.name = name;
-    sortTags();
-    toast("Umbenannt");
-    render();
-    draw();
-  }
-
-  async function remove(tag) {
-    const { error } = await sb.from("tags").delete().eq("id", tag.id); // Verknüpfungen verschwinden mit
-    if (error) { toast("Nicht gelöscht: " + error.message, true); return; }
-    tags = tags.filter((t) => t.id !== tag.id);
-    for (const x of [...openTasks, ...doneTasks, ...notes]) x.tag_ids = (x.tag_ids ?? []).filter((id) => id !== tag.id);
-    render();
-    draw();
-  }
-
-  function draw() {
-    body.replaceChildren(...[
-      h("h2", {}, "Tags verwalten"),
-      tagsError ? h("p", { class: "hint" }, "Tags sind noch nicht eingerichtet: " + tagsError) : null,
-      !tags.length && !tagsError ? h("p", { class: "hint" }, "Noch keine Tags. Du legst sie beim Schreiben einer Aufgabe oder Notiz an.") : null,
-      ...tags.map((t) => {
-        const input = h("input", {
-          type: "text", class: "field", value: t.name, maxlength: 40, "aria-label": "Name des Tags",
-          onChange: () => rename(t, input),
-        });
-        return h("div", { class: "area-row" }, input,
-          h("div", { class: "tools" },
-            h("span", { class: "hint uses", title: "Verwendet in so vielen Einträgen" }, uses(t.id) + "×"),
-            confirmButton("Löschen", "Sicher?", () => remove(t), "small")));
-      }),
-      h("p", { class: "hint" }, "Löschen entfernt den Tag nur von den Einträgen, die Einträge selbst bleiben."),
-      h("div", { class: "row-actions" }, h("span"),
-        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Fertig")),
-    ].filter(Boolean));
-  }
-
-  draw();
-  showDialog(dlg, { focusDialog: true });
 }
 
 // ---------- Dialog: Areas verwalten ----------
@@ -1438,41 +1189,22 @@ async function togglePin(note) {
     toast("Nicht gespeichert: " + error.message, true);
     return;
   }
-  applyNote({ ...data, tag_ids: cur.tag_ids ?? [] });
+  applyNote(data);
   render();
 }
 
-async function createNote(values, tagSel) {
+async function createNote(values) {
   const { data, error } = await sb.from("notes").insert(values).select(NOTE_COLS).single();
   if (error) throw error;
-  let ids = [];
-  try {
-    if (tagSel) { ids = await resolveTags(tagSel); await syncTags("note", data.id, ids, []); }
-  } catch (e) {
-    applyNote({ ...data, tag_ids: [] }); render();
-    throw new Error("Notiz gespeichert, aber Tags nicht: " + e.message);
-  }
-  applyNote({ ...data, tag_ids: ids });
+  applyNote(data);
   render();
   return data; // damit Anhänge nach dem Speichern an die neue Notiz gehängt werden können
 }
 
-async function updateNote(id, patch, tagSel) {
-  const old = notes.find((n) => n.id === id);
+async function updateNote(id, patch) {
   const { data, error } = await sb.from("notes").update(patch).eq("id", id).select(NOTE_COLS).single();
   if (error) throw error;
-  let ids = old?.tag_ids ?? [];
-  if (tagSel) {
-    try {
-      const wanted = await resolveTags(tagSel);
-      await syncTags("note", id, wanted, ids);
-      ids = wanted;
-    } catch (e) {
-      applyNote({ ...data, tag_ids: ids }); render();
-      throw new Error("Änderung gespeichert, aber Tags nicht: " + e.message);
-    }
-  }
-  applyNote({ ...data, tag_ids: ids });
+  applyNote(data);
   render();
 }
 
@@ -1656,7 +1388,7 @@ function noteToolbar(ta) {
 // Eingabefelder für eine Notiz: Werkzeugleiste, Textfeld, Area (Pflicht)
 function noteFields(init, { onChange, onSubmit, rows = 4, compact = false }) {
   let placeOpen = !compact;
-  const s = { areaId: init.area_id ?? null, projectId: init.project_id ?? null, resourceId: init.resource_id ?? null };
+  const s = { areaId: init.area_id ?? null, resourceId: init.resource_id ?? null };
   const ta = h("textarea", {
     class: "text-input note-input", rows, placeholder: "Notiz …", maxlength: 20000, "aria-label": "Notiztext",
     onInput: () => { autosize(ta); onChange?.(); },
@@ -1681,38 +1413,32 @@ function noteFields(init, { onChange, onSubmit, rows = 4, compact = false }) {
     };
     const placeChips = [...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (s.projectId && projectOf(s.projectId)?.area_id !== a.id) s.projectId = null; if (compact) placeOpen = false; }, i),
+      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (compact) placeOpen = false; }, i),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; s.projectId = null; if (compact) placeOpen = false; }, areas.length + j),
+      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; if (compact) placeOpen = false; }, areas.length + j),
     }, "◆ " + r.name))];
     areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
-    picker?.repaint();
-    projPick?.paint();
   }
-  const picker = tagPicker(init.tag_ids, onChange);
-  const projPick = projectPicker(s, onChange, () => paint());
   paint();
   requestAnimationFrame(() => autosize(ta));
 
   return {
     el: h("div", { class: "fields" }, toolbar, ta,
       h("div", { class: "fgrid" },
-        fgroup(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), projPick.el,
-        FEATURES.tags ? fgroup("Tags", picker.el) : null)),
+        fgroup(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox))),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!(s.areaId || s.resourceId),
-    values: () => ({ body: ta.value.trim(), area_id: s.areaId, project_id: s.projectId, resource_id: s.resourceId }),
-    tagSel: () => (FEATURES.tags ? picker.selection() : undefined),
+    values: () => ({ body: ta.value.trim(), area_id: s.areaId, resource_id: s.resourceId }),
   };
 }
 
 function noteRow(note) {
   const { title, excerpt } = noteTexts(note.body);
   const pinned = !!note.pinned_at;
-  const tagNodes = (FEATURES.tags ? (note.tag_ids ?? []) : []).map((id) => tagBadge(tagLabel(id)));
-  if ((note.task_ids ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
-  if ((note.files ?? []).length) tagNodes.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
+  const extras = [];
+  if ((note.task_ids ?? []).length) extras.push(h("span", { class: "badge", title: "Verknüpfte Aufgaben" }, "🔗 " + note.task_ids.length));
+  if ((note.files ?? []).length) extras.push(h("span", { class: "badge", title: "Anhänge" }, "📎 " + note.files.length));
 
   return h("li", { class: "row note-row" + placeColor(note) + (pinned ? " pinned" : "") },
     h("button", {
@@ -1724,8 +1450,8 @@ function noteRow(note) {
       h("span", { class: "title" }, title || "(leer)"),
       excerpt ? h("span", { class: "excerpt" }, excerpt) : null),
     h("div", { class: "cells" },
-      h("span", { class: "cell area" }, placeBadge(note), projectBadge(note.project_id)),
-      h("span", { class: "cell tags" }, ...tagNodes),
+      h("span", { class: "cell area" }, placeBadge(note)),
+      h("span", { class: "cell tags" }, ...extras),
       h("span", { class: "cell when" }, shortWhen(note.updated_at))));
 }
 
@@ -1762,7 +1488,7 @@ function openNoteDialog(note) {
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      await updateNote(note.id, fields.values(), fields.tagSel());
+      await updateNote(note.id, fields.values());
       dlg.close();
     } catch (e) {
       toast("Nicht gespeichert: " + e.message, true);
@@ -2127,7 +1853,7 @@ function openNewNoteDialog(preset = { area_id: noteView.areaId, resource_id: nul
     if (!fields.isValid()) return;
     saveBtn.disabled = true;
     try {
-      const note = await createNote(fields.values(), fields.tagSel());
+      const note = await createNote(fields.values());
       dlg.close();
       toast("Gespeichert");
       for (const f of pending.splice(0)) {
@@ -2199,251 +1925,8 @@ function renderNotes() {
 
   const shown = mine.filter((x) => !noteView.areaId || x.area_id === noteView.areaId);
   n.list.replaceChildren(...(shown.length
-    ? [thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...shown.map(noteRow)]
+    ? [thead(["", "Name", "Zuordnung", "", "Geändert"]), ...shown.map(noteRow)]
     : [h("li", { class: "empty" }, "Noch keine Notizen.")]));
-}
-
-// ---------- Projekte ----------
-async function createProject(values) {
-  const { data, error } = await sb.from("projects").insert(values).select(PROJECT_COLS).single();
-  if (error) throw error;
-  projects.push(data);
-  sortProjects();
-  render();
-  return data;
-}
-
-async function updateProject(id, patch) {
-  const { data, error } = await sb.from("projects").update(patch).eq("id", id).select(PROJECT_COLS).single();
-  if (error) throw error;
-  projects = projects.map((p) => (p.id === id ? data : p));
-  sortProjects();
-  render();
-}
-
-// Aufgaben und Notizen bleiben erhalten, nur die Zuordnung entfällt (macht die Datenbank).
-async function deleteProject(id) {
-  const { error } = await sb.from("projects").delete().eq("id", id);
-  if (error) throw error;
-  projects = projects.filter((p) => p.id !== id);
-  for (const x of [...openTasks, ...doneTasks, ...extraTasks.values(), ...notes]) if (x.project_id === id) x.project_id = null;
-  render();
-}
-
-// Pfad-Feld mit "Pfad kopieren". Am Mac zusätzlich "Im Finder öffnen": Das ruft den Mac-Kurzbefehl "Ordner öffnen" auf
-// (eine Webseite darf Ordner nicht selbst öffnen). Auf dem iPhone gibt es diesen Knopf nicht.
-const IS_MAC = /Mac/.test(navigator.platform) && navigator.maxTouchPoints === 0;
-function folderRow(folder) {
-  const path = () => folder.value.trim();
-  const needPath = () => { if (!path()) { toast("Noch kein Pfad eingetragen.", true); return false; } return true; };
-  const copyBtn = h("button", {
-    type: "button", class: "btn small",
-    onClick: async () => {
-      if (!needPath()) return;
-      try { await navigator.clipboard.writeText(path()); toast("Pfad kopiert"); } catch { toast("Kopieren nicht möglich.", true); }
-    },
-  }, "Pfad kopieren");
-  const openBtn = IS_MAC ? h("button", {
-    type: "button", class: "btn small",
-    onClick: () => {
-      if (!needPath()) return;
-      toast("Öffne im Finder …");
-      location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent("Ordner öffnen".normalize("NFD")) + "&input=text&text=" + encodeURIComponent(path());
-    },
-  }, "Im Finder öffnen") : null;
-  return h("div", {},
-    h("div", { class: "area-row" }, folder, h("div", { class: "tools" }, openBtn, copyBtn)),
-    h("p", { class: "hint" }, IS_MAC
-      ? "„Im Finder öffnen“ braucht den Kurzbefehl „Ordner öffnen“ auf diesem Mac. Es öffnet nur vorhandene Ordner im Benutzerordner."
-      : "Der Pfad dient der Orientierung. Geöffnet werden kann der Ordner nur am Mac."));
-}
-
-// Eingabefelder für ein Projekt. Kurz (Formular): Name und Area. Voll (Dialog): zusätzlich Ziel, Enddatum, Finder-Ordner.
-function projectFields(init, { onChange, onSubmit, full = false, lockArea = false }) {
-  const s = { areaId: init.area_id ?? null };
-  const name = h("input", {
-    type: "text", class: "text-input", placeholder: "Neues Projekt …", value: init.name ?? "",
-    maxlength: 120, enterkeyhint: "done", autocomplete: "off", "aria-label": "Projektname",
-    onInput: () => onChange?.(),
-    onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); onSubmit?.(); } },
-  });
-  const areaBox = h("div", { class: "chips", role: "group", "aria-label": "Area" });
-  function paint() {
-    if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
-    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
-      type: "button", class: "chip" + areaColor(a.id), disabled: lockArea && s.areaId !== a.id, "aria-pressed": String(s.areaId === a.id),
-      onClick: (e) => {
-        s.areaId = a.id;
-        paint();
-        onChange?.();
-        if (e.detail === 0) areaBox.children[i]?.focus();
-        else if (window.matchMedia("(pointer: fine)").matches) name.focus();
-      },
-    }, a.name)));
-  }
-  paint();
-
-  const goal = h("input", { type: "text", class: "field", value: init.goal ?? "", maxlength: 500, placeholder: "Was soll am Ende erreicht sein?", "aria-label": "Ziel" });
-  const due = h("input", { type: "date", class: "field", value: init.due_date ?? "", "aria-label": "Enddatum" });
-  const folder = h("input", {
-    type: "text", class: "field", value: init.folder ?? "", maxlength: 500, placeholder: "~/01 Projekte/Umzug", "aria-label": "Finder-Ordner",
-    autocapitalize: "off", autocorrect: "off", spellcheck: "false",
-  });
-
-  const groups = [fgroup(lockArea ? "Area (gilt für das ganze Projekt)" : "Area (Pflicht)", areaBox)];
-  if (full) groups.push(fgroup("Ziel", goal), fgroup("Enddatum (optional)", due), fgroup("Finder-Ordner (optional)", folderRow(folder)));
-  return {
-    el: h("div", { class: "fields" }, name, h("div", { class: "fgrid" }, ...groups)),
-    input: name, repaint: paint,
-    isValid: () => name.value.trim() !== "" && !!s.areaId,
-    values: () => (full
-      ? { name: name.value.trim(), area_id: s.areaId, goal: goal.value.trim() || null, due_date: due.value || null, folder: folder.value.trim() || null }
-      : { name: name.value.trim(), area_id: s.areaId }),
-  };
-}
-
-function openProjectDialog(start) {
-  const project = () => projectOf(start.id) ?? start;
-  const used = [...openTasks, ...doneTasks, ...notes].some((x) => x.project_id === start.id);
-  const dlg = h("dialog");
-  const fields = projectFields(start, { full: true, lockArea: used, onChange: updateSave, onSubmit: save });
-  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
-  function updateSave() { saveBtn.disabled = !fields.isValid(); }
-
-  async function save() {
-    if (!fields.isValid()) return;
-    saveBtn.disabled = true;
-    try {
-      await updateProject(start.id, fields.values());
-      dlg.close();
-    } catch (e) {
-      toast("Nicht gespeichert: " + e.message, true);
-      updateSave();
-    }
-  }
-
-  const archived = !!project().archived_at;
-  const archiveBtn = h("button", {
-    type: "button", class: "btn",
-    onClick: async () => {
-      try {
-        await updateProject(start.id, { archived_at: archived ? null : new Date().toISOString() });
-        toast(archived ? "Wiederhergestellt" : "Archiviert");
-        dlg.close();
-      } catch (e) { toast("Nicht geändert: " + e.message, true); }
-    },
-  }, archived ? "Wiederherstellen" : "Archivieren");
-  const del = confirmButton("Löschen", "Wirklich löschen?", async () => {
-    try { await deleteProject(start.id); dlg.close(); } catch (e) { toast("Nicht gelöscht: " + e.message, true); }
-  });
-
-  // Was zum Projekt gehört (aktualisiert sich, wenn man darin etwas ändert).
-  const items = h("div", { class: "links" });
-  function paintItems() {
-    const ts = openTasks.filter((t) => t.project_id === start.id).sort(compareOpen);
-    const ns = notes.filter((n) => n.project_id === start.id);
-    const doneN = doneTasks.filter((t) => t.project_id === start.id).length;
-    const rowBtn = (title, sub, onClick) => h("div", { class: "link-row" },
-      h("button", { type: "button", class: "link-open", onClick },
-        h("span", { class: "title" }, title), sub ? h("span", { class: "hint" }, sub) : null));
-    items.replaceChildren(
-      h("span", { class: "label" }, "Offene Aufgaben"),
-      ...(ts.length ? ts.map((t) => rowBtn(t.title, t.due_date ? dueLabel(t.due_date) : "", () => openEditDialog(t)))
-        : [h("p", { class: "hint" }, doneN ? `Keine offenen Aufgaben (${doneN} erledigt).` : "Noch keine Aufgaben. Wähle beim Anlegen einer Aufgabe dieses Projekt aus.")]),
-      h("span", { class: "label" }, "Notizen"),
-      ...(ns.length ? ns.map((n) => rowBtn(noteTexts(n.body).title || "(leer)", shortWhen(n.updated_at), () => openNoteDialog(n)))
-        : [h("p", { class: "hint" }, "Noch keine Notizen.")]));
-  }
-  linkPainters.add(paintItems);
-  dlg.addEventListener("close", () => linkPainters.delete(paintItems));
-  paintItems();
-
-  dlg.append(h("form", { class: "sheet", onSubmit: (e) => { e.preventDefault(); save(); } },
-    h("h2", {}, archived ? "Projekt (archiviert)" : "Projekt"),
-    fields.el, items,
-    h("div", { class: "row-actions" }, del,
-      h("div", { class: "right" }, archiveBtn,
-        h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
-  showDialog(dlg, { focusDialog: true });
-  updateSave();
-}
-
-// Seite "Projekte": Formular, Reiter Aktiv/Archiv, Liste
-function buildProjectsPage() {
-  const form = h("form", { class: "card add", onSubmit: (e) => { e.preventDefault(); saveNew(); } });
-  const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Projekt anlegen");
-  let fields = projectFields({}, { onChange: updateSave, onSubmit: saveNew });
-
-  function updateSave() { saveBtn.disabled = !fields.isValid(); }
-  async function saveNew() {
-    if (!fields.isValid()) return;
-    saveBtn.disabled = true;
-    try {
-      await createProject(fields.values());
-      fields = projectFields({}, { onChange: updateSave, onSubmit: saveNew });
-      form.replaceChildren(fields.el, h("div", { class: "actions" }, h("span", { class: "hint" }, "Ziel, Enddatum und Ordner trägst du danach ein."), saveBtn));
-      fields.input.focus();
-      toast("Gespeichert");
-    } catch (e) {
-      toast("Nicht gespeichert: " + e.message, true);
-    }
-    updateSave();
-  }
-  form.append(fields.el, h("div", { class: "actions" }, h("span", { class: "hint" }, "Ziel, Enddatum und Ordner trägst du danach ein."), saveBtn));
-
-  const filters = h("nav", { class: "filters", "aria-label": "Projekte" });
-  const list = h("ul", { class: "list t-projects" });
-  updateSave();
-  return { el: h("section", {}, form, filters, list), form, filters, list, repaint: () => fields.repaint(), updateSave };
-}
-
-function projectRow(p) {
-  const nTasks = openCount((t) => t.project_id === p.id);
-  const nNotes = notes.filter((n) => n.project_id === p.id).length;
-  const overdue = !p.archived_at && p.due_date && p.due_date < iso(startOfToday());
-  const counts = [nTasks ? `${nTasks} offen` : null, nNotes ? `${nNotes} ${nNotes === 1 ? "Notiz" : "Notizen"}` : null].filter(Boolean).join(" · ");
-  return h("li", { class: "row project-row" },
-    h("span", { class: "proj-ico", "aria-hidden": "true" }, "▸"),
-    h("button", { type: "button", class: "name", onClick: () => openProjectDialog(p) },
-      h("span", { class: "title" }, p.name),
-      p.goal ? h("span", { class: "excerpt" }, p.goal) : null),
-    h("div", { class: "cells" },
-      h("span", { class: "cell area" }, areaBadge(p.area_id)),
-      h("span", { class: "cell due" }, p.due_date
-        ? h("span", { class: "badge" + (overdue ? " overdue" : "") }, (overdue ? "Überfällig · " : "") + dueLabel(p.due_date)) : null),
-      h("span", { class: "cell when" }, counts)));
-}
-
-function renderProjects() {
-  const n = ui.projects;
-  if (!n) return;
-  n.form.hidden = !areas.length || !!projectsError;
-  n.repaint();
-  n.updateSave();
-
-  if (projectsError) {
-    n.filters.replaceChildren();
-    n.list.replaceChildren(h("li", { class: "empty" }, "Projekte sind noch nicht eingerichtet: " + projectsError));
-    return;
-  }
-  if (!areas.length) {
-    n.filters.replaceChildren();
-    n.list.replaceChildren(h("li", { class: "empty" },
-      h("p", {}, "Lege zuerst deine erste Area an."),
-      h("button", { type: "button", class: "btn primary", onClick: openAreasDialog }, "Areas verwalten")));
-    return;
-  }
-  const active = projects.filter((p) => !p.archived_at);
-  const archived = projects.filter((p) => p.archived_at);
-  n.filters.replaceChildren(...[[false, "Aktiv", active.length], [true, "Archiv", archived.length]].map(([isArchive, label, count]) => h("button", {
-    type: "button", class: "chip", "aria-pressed": String(projectView.archived === isArchive),
-    onClick: () => { projectView.archived = isArchive; renderProjects(); },
-  }, label, count ? h("span", { class: "count" }, String(count)) : null)));
-
-  const shown = projectView.archived ? archived : active;
-  n.list.replaceChildren(...(shown.length
-    ? [thead(["", "Name", "Area", "Enddatum", "Inhalt"]), ...shown.map(projectRow)]
-    : [h("li", { class: "empty" }, projectView.archived ? "Noch nichts archiviert." : "Noch keine Projekte.")]));
 }
 
 // ---------- Ressourcen ----------
@@ -2640,8 +2123,8 @@ function renderResources() {
     h("h2", {}, `${label} (${count})`),
     count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint dash-empty" }, emptyText));
   n.body.replaceChildren(hero, h("div", { class: "page-stack" },
-    section("Notizen", ns.length, "t-notes", ["", "Name", "Zuordnung", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Ressource."),
-    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben.")));
+    section("Notizen", ns.length, "t-notes", ["", "Name", "Zuordnung", "", "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Ressource."),
+    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", ""], ts.map(taskRow), "Keine offenen Aufgaben.")));
 }
 
 // ---------- Areas (eigene Seite: Übersicht und Ansicht je Area) ----------
@@ -2676,7 +2159,6 @@ function renderAreas() {
   // Ansicht einer Area: Kopf mit Zahlen, dann Projekte, offene Aufgaben, Notizen als Karten
   const area = areas.find((a) => a.id === areaPageId);
   n.tools.replaceChildren();
-  const ps = projects.filter((p) => p.area_id === area.id && !p.archived_at);
   const ts = openTasks.filter((t) => t.area_id === area.id).sort(compareOpen);
   const ns = notes.filter((x) => x.area_id === area.id);
   const today = iso(startOfToday());
@@ -2694,9 +2176,8 @@ function renderAreas() {
     h("h2", {}, `${label} (${count})`),
     count ? h("ul", { class: "list " + listClass }, thead(cols), ...rows) : h("p", { class: "hint dash-empty" }, emptyText));
   n.body.replaceChildren(hero, h("div", { class: "page-stack" },
-    ...(FEATURES.projects ? [section("Projekte", ps.length, "t-projects", ["", "Name", "Area", "Enddatum", "Inhalt"], ps.map(projectRow), "Noch keine Projekte in dieser Area.")] : []),
-    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", COL_TAGS], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
-    section("Notizen", ns.length, "t-notes", ["", "Name", "Area", COL_TAGS, "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area.")));
+    section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Area", "Fällig", "Dringlichkeit", ""], ts.map(taskRow), "Keine offenen Aufgaben. 🎉"),
+    section("Notizen", ns.length, "t-notes", ["", "Name", "Area", "", "Geändert"], ns.map(noteRow), "Noch keine Notizen in dieser Area.")));
 }
 
 // ---------- Suche (Aufgaben und Notizen, Wortstamm plus Wortteil) ----------
@@ -2771,7 +2252,6 @@ function resultRow(r) {
   ];
   if (isTask && r.status === "done") meta.push(h("span", { class: "badge" }, "Erledigt"));
   if (isTask && r.status === "open" && r.due_date) meta.push(h("span", { class: "badge" }, dueLabel(r.due_date)));
-  for (const name of FEATURES.tags ? (r.tags ?? []) : []) meta.push(tagBadge("#" + name));
   const snippet = snippetNodes(r.snippet, searchQuery);
   return h("li", { class: "note" },
     h("button", { type: "button", class: "body", onClick: () => openResult(r) },
@@ -3108,12 +2588,12 @@ function renderDash() {
   // Listen: jetzt wichtig, neueste Notizen
   const urgent = openTasks.filter((t) => ["overdue", "today"].includes(dueBucket(t, today)) || t.priority === 2).sort(compareOpen).slice(0, 6);
   const urgentCard = dashCard("Jetzt wichtig",
-    urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]), ...urgent.map(taskRow))
+    urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", ""]), ...urgent.map(taskRow))
       : h("p", { class: "hint dash-empty" }, "Nichts Dringendes. 🎉"),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
   const latest = areaNotes().sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
   const notesCard = dashCard("Neueste Notizen",
-    latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", COL_TAGS, "Geändert"]), ...latest.map(noteRow))
+    latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", "", "Geändert"]), ...latest.map(noteRow))
       : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →"));
 
@@ -3139,7 +2619,6 @@ function renderTabs() {
     ["dash", "▦", "Übersicht", 0],
     ["tasks", "✓", "Aufgaben", openTasks.length],
     ["notes", "✎", "Notizen", areaNotes().length],
-    FEATURES.projects && ["projects", "▸", "Projekte", projects.filter((p) => !p.archived_at).length],
     ["areas", "◎", "Areas", areas.length],
     FEATURES.resources && ["resources", "◆", "Ressourcen", resources.filter((r) => !r.archived_at).length],
   ].filter(Boolean);
@@ -3160,7 +2639,6 @@ function renderTabs() {
   ui.dashPage.hidden = isSearching() || page !== "dash";
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
-  ui.projectsPage.hidden = isSearching() || page !== "projects";
   ui.areasPage.hidden = isSearching() || page !== "areas";
   ui.resourcesPage.hidden = isSearching() || page !== "resources";
   // Runder Plus-Knopf (nur auf dem Handy): neue Aufgabe, im Reiter Notizen eine neue Notiz
@@ -3190,7 +2668,6 @@ function showApp() {
     tabs: h("div", { class: "seg", role: "tablist", "aria-label": "Bereich" }),
     dash: h("div", { class: "dash" }),
     notes: buildNotesPage(),
-    projects: buildProjectsPage(),
     areas: buildAreasPage(),
     resources: buildResourcesPage(),
     search: buildSearch(),
@@ -3201,7 +2678,6 @@ function showApp() {
   ui.taskKpis = h("div");
   ui.tasksPage = h("section", { class: "page-stack" }, ui.taskKpis, ui.newTask, h("section", { class: "card dash-card list-card" }, ui.filters, ui.list));
   ui.notesPage = ui.notes.el;
-  ui.projectsPage = ui.projects.el;
   ui.areasPage = ui.areas.el;
   ui.resourcesPage = ui.resources.el;
 
@@ -3211,7 +2687,6 @@ function showApp() {
       h("div", { class: "brand" }, h("span", { class: "brand-icon", "aria-hidden": "true" }, "✓"), "Aufgaben",
         h("span", { class: "version", title: "Version der App" }, "v" + APP_VERSION)),
       h("div", { class: "side-actions" },
-        FEATURES.tags ? h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags") : null,
         h("button", { type: "button", class: "btn small ghost", onClick: openPushDialog, title: "Morgen-Übersicht als Mitteilung" }, "🔔"),
         h("button", { type: "button", class: "btn small ghost", onClick: openBackupDialog, title: "Alle Daten als Datei sichern" }, "💾 Sichern"),
         h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
@@ -3220,7 +2695,7 @@ function showApp() {
     h("main", { class: "main" },
       ui.banner,
       h("header", { class: "page-head" }, ui.title),
-      ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page),
+      ui.dashPage, ui.tasksPage, ui.notesPage, ui.areasPage, ui.resourcesPage, ui.search.page),
     ui.fab));
   renderTabs();
 
@@ -3230,7 +2705,7 @@ function showApp() {
 // ---------- Anmeldung ----------
 function showLogin() {
   appMounted = false;
-  areas = []; openTasks = []; doneTasks = []; notes = []; tags = []; projects = []; resources = [];
+  areas = []; openTasks = []; doneTasks = []; notes = []; resources = [];
   clearSearch();
   const err = h("p", { class: "error", role: "alert" });
   const email = h("input", { type: "email", class: "field", required: true, autocomplete: "username", placeholder: "E-Mail", "aria-label": "E-Mail" });

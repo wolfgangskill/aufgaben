@@ -159,7 +159,7 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
   width: 100%; min-height: 40px; padding: 0 12px; border-radius: 6px;
   border: 1px solid var(--border-strong); background: var(--field);
 }
-.text-input::placeholder, .field::placeholder, .tag-input::placeholder { color: var(--muted); }
+.text-input::placeholder, .field::placeholder { color: var(--muted); }
 .note-input { display: block; padding: 10px 12px; min-height: 96px; line-height: 1.5; resize: vertical; }
 .label { display: block; font-size: .75rem; color: var(--muted); margin: 12px 0 6px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
 .hint { color: var(--muted); font-size: .8rem; }
@@ -177,8 +177,6 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .chip.prio-1[aria-pressed="true"] { background: var(--tag-orange-bg); color: var(--tag-orange); }
 .chip.prio-2[aria-pressed="true"] { background: var(--tag-red-bg); color: var(--tag-red); }
 .chip input[type="date"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.tagchip { min-height: 30px; padding: 0 10px; font-size: .9rem; }
-.tag-input { flex: 1 1 140px; min-width: 120px; min-height: 30px; padding: 0 12px; border-radius: 999px; border: 1px dashed var(--border-strong); background: transparent; }
 
 /* ---------- Ansichten als Auswahl-Pillen (Dashboard-Stil) ---------- */
 .filters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; margin: 0; scrollbar-width: none; }
@@ -206,7 +204,6 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .list.t-areas { --cols: 40px minmax(0, 2.4fr) 170px 140px 140px; }
 .list.t-areas.no-proj { --cols: 40px minmax(0, 2.4fr) 170px 140px; }
 .list.t-resources { --cols: 40px minmax(0, 3fr) minmax(150px, 1fr); }
-.list.t-projects { --cols: 40px minmax(0, 2.4fr) 150px 140px minmax(150px, 1fr); }
 
 .row, .thead { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; column-gap: 6px; }
 .row { border-bottom: 1px solid var(--border); padding: 4px 6px; min-height: 46px; }
@@ -268,8 +265,6 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .badge.overdue, .cell.due .badge.overdue { background: var(--tag-red-bg); color: var(--tag-red); font-weight: 600; }
 .badge.prio-1 { background: var(--tag-orange-bg); color: var(--tag-orange); font-weight: 600; }
 .badge.prio-2 { background: var(--tag-red-bg); color: var(--tag-red); font-weight: 600; }
-.badge.tag { background: transparent; color: var(--accent); border: 1px solid var(--border-strong); cursor: pointer; }
-.badge.tag:hover, .badge.tag:focus-visible { border-color: var(--accent); }
 .badge.kind { background: var(--primary); color: var(--primary-text); font-weight: 600; }
 .badge.when { background: transparent; color: var(--muted); padding-left: 2px; }
 .uses { align-self: center; min-width: 2.2em; text-align: right; }
@@ -362,9 +357,8 @@ span.file-name { color: var(--text); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 /* ---------- Projekte ---------- */
-.proj-ico { text-align: center; color: var(--muted); }
 .cell.area { display: flex; flex-wrap: wrap; gap: 4px; }
-.cell.area .badge.project, .cell.area .badge.resource { background: var(--tag-grey-bg); color: var(--tag-grey); }
+.cell.area .badge.resource { background: var(--tag-grey-bg); color: var(--tag-grey); }
 select.field { appearance: auto; }
 .chip:disabled { opacity: .45; cursor: default; }
 .page-tools { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 0 0 12px; }
@@ -400,7 +394,6 @@ select.field { appearance: auto; }
 .badge.ac, .cell.area .badge.ac { background: var(--ac-bg); color: var(--ac-fg); }
 .chip.ac::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ac-dot); flex: none; }
 .chip.ac[aria-pressed="true"] { background: var(--ac-bg); color: var(--ac-fg); }
-.proj-ico.ac { color: var(--ac-dot); }
 
 /* ---------- Übersicht (Dashboard) ---------- */
 .dash { display: grid; gap: 14px; }
