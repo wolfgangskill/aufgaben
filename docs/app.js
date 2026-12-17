@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "40";
+const APP_VERSION = "41";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -2154,6 +2154,56 @@ function renderResources() {
     section("Offene Aufgaben", ts.length, "t-tasks", ["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", ""], ts.map(taskRow), "Keine offenen Aufgaben.")));
 }
 
+// ---------- Dialog: Ablage aufräumen (Einträge aus "Unsortiert" einer Area oder Ressource zuordnen) ----------
+function openSortDialog(fromAreaId) {
+  if (needOnline()) return;
+  const dlg = h("dialog");
+  const body = h("div", { class: "sheet" });
+  dlg.append(body);
+  let busy = false;
+
+  async function moveTo(item, place) {
+    if (busy) return;
+    busy = true;
+    try {
+      if (item.kind === "task") await updateTask(item.id, place.patch); else await updateNote(item.id, place.patch);
+      toast("Verschoben: " + place.label);
+    } catch (e) { toast("Nicht verschoben: " + e.message, true); }
+    busy = false;
+    draw();
+  }
+
+  function draw() {
+    const places = [
+      ...areas.filter((a) => a.id !== fromAreaId).map((a) => ({ label: a.name, cls: areaColor(a.id), patch: { area_id: a.id, resource_id: null } })),
+      ...pickableResources(null).filter((r) => !r.archived_at).map((r) => ({ label: "◆ " + r.name, cls: " ac ac-r", patch: { area_id: null, resource_id: r.id } })),
+    ];
+    const items = [
+      ...openTasks.filter((t) => t.area_id === fromAreaId && !t.resource_id).sort(compareOpen)
+        .map((t) => ({ kind: "task", id: t.id, title: t.title, sub: t.due_date ? dueLabel(t.due_date) : "" })),
+      ...notes.filter((n) => n.area_id === fromAreaId && !n.resource_id)
+        .map((n) => { const x = noteTexts(n.body); return { kind: "note", id: n.id, title: x.title || "(leer)", sub: x.excerpt ?? "" }; }),
+    ];
+    body.replaceChildren(
+      h("h2", {}, "Aufräumen"),
+      h("p", { class: "hint" }, items.length
+        ? `${items.length} ${items.length === 1 ? "Eintrag" : "Einträge"} noch ohne Zuordnung. Tippe bei jedem auf die passende Area; er wandert sofort dorthin.`
+        : "Alles zugeordnet. 🎉"),
+      ...items.map((it) => h("div", { class: "sort-item" },
+        h("div", { class: "sort-head" },
+          h("span", { class: "badge kind" }, it.kind === "task" ? "Aufgabe" : "Notiz"),
+          h("strong", {}, it.title)),
+        it.sub ? h("div", { class: "hint sort-sub" }, it.sub.slice(0, 120)) : null,
+        h("div", { class: "chips" }, ...places.map((pl) => h("button", {
+          type: "button", class: "chip" + pl.cls, onClick: () => moveTo(it, pl),
+        }, pl.label))))),
+      h("div", { class: "row-actions" }, h("span"), h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Fertig")));
+  }
+
+  draw();
+  showDialog(dlg, { focusDialog: true });
+}
+
 // ---------- Areas (eigene Seite: Übersicht und Ansicht je Area) ----------
 function buildAreasPage() {
   const tools = h("div", { class: "page-tools" });
@@ -2193,7 +2243,10 @@ function renderAreas() {
   const hero = h("div", { class: "area-hero" + areaColor(area.id) },
     h("div", { class: "hero-top" },
       h("button", { type: "button", class: "btn small", onClick: () => { areaPageId = null; renderAreas(); } }, "← Alle Areas"),
-      manage),
+      h("div", { class: "right" },
+        area.name.trim().toLowerCase() === "unsortiert" && (ts.length || ns.length)
+          ? h("button", { type: "button", class: "btn small primary", onClick: () => openSortDialog(area.id) }, "Aufräumen") : null,
+        manage)),
     h("h2", { class: "hero-name" }, h("span", { class: "dot" }), area.name),
     h("div", { class: "hero-stats" },
       h("span", {}, h("strong", {}, String(ts.length)), ts.length === 1 ? " offene Aufgabe" : " offene Aufgaben"),

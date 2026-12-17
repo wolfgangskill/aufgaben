@@ -678,3 +678,10 @@ dialog.cook::backdrop { background: var(--bg); }
 
 /* ---------- Offline-Hinweis ---------- */
 .offline-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--tag-orange-bg); color: var(--tag-orange); font-size: .92rem; font-weight: 600; }
+
+/* ---------- Aufräumen-Dialog ---------- */
+.sort-item { padding: 12px 0; border-top: 1px solid var(--border); }
+.sort-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.sort-head strong { overflow-wrap: anywhere; }
+.sort-sub { margin: 0 0 8px; }
+.sort-item .chips { margin-top: 8px; }
