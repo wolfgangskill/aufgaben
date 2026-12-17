@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "41";
+const APP_VERSION = "42";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -152,6 +152,7 @@ let collapsedGroups = new Set(); // eingeklappte Fälligkeits-Gruppen in der Auf
 let view = { type: "open", areaId: null }; // open | today | done | area | resource | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
 // Übersicht: Diagramme ein- oder ausgeklappt (null = Standard: am Mac auf, auf dem Handy zu). Merkt sich die letzte Wahl auf diesem Gerät.
+let tlFold = (() => { try { const v = localStorage.getItem("tlFold"); return v === null ? null : v === "1"; } catch { return null; } })();
 let dashFold = (() => { try { const v = localStorage.getItem("dashFold"); return v === null ? null : v === "1"; } catch { return null; } })();
 let ui = {};          // Verweise auf Bereiche der Oberfläche
 
@@ -221,6 +222,7 @@ function visibleTasks() {
   const today = iso(startOfToday());
   switch (view.type) {
     case "bucket": return openTasks.filter((t) => dueBucket(t, today) === view.bucket).sort(compareOpen);
+    case "day": return openTasks.filter((t) => t.due_date === view.date).sort(compareOpen);
     case "done": return [...doneTasks];
     case "today": return openTasks.filter((t) => t.due_date && t.due_date <= today).sort(compareOpen);
     case "area": return openTasks.filter((t) => t.area_id === view.areaId).sort(compareOpen);
@@ -618,6 +620,7 @@ function renderTasks() {
     { key: "open", label: "Offen", count: openTasks.length, active: view.type === "open", go: { type: "open" } },
     { key: "today", label: "Heute", count: openCount((t) => t.due_date && t.due_date <= today), active: view.type === "today", go: { type: "today" } },
     ...(view.type === "bucket" ? [{ key: "bucket", label: BUCKETS.find((b) => b[0] === view.bucket)[1], count: visibleTasks().length, active: true, go: view }] : []),
+    ...(view.type === "day" ? [{ key: "day", label: new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "short" }).format(parseISO(view.date)), count: visibleTasks().length, active: true, go: view }] : []),
     ...areas.map((a) => ({
       key: a.id, ac: areaColor(a.id), label: a.name, count: openCount((t) => t.area_id === a.id),
       active: view.type === "area" && view.areaId === a.id, go: { type: "area", areaId: a.id },
@@ -2415,7 +2418,7 @@ function timelineCard(today) {
   const dated = openTasks.filter((t) => t.due_date).sort((a, b) => a.due_date.localeCompare(b.due_date) || compareOpen(a, b));
   if (!dated.length) return dashCard("Zeitleiste", h("p", { class: "hint dash-empty" }, "Keine Aufgaben mit Datum."));
   const old = document.querySelector(".tl-scroll"); // beim Neuzeichnen die Stelle behalten
-  if (old && tlState.scroll !== null) tlState.scroll = old.scrollLeft;
+  if (old && old.offsetWidth > 0 && tlState.scroll !== null) tlState.scroll = old.scrollLeft;
   const zoom = TL_ZOOMS.find((z) => z.key === tlState.zoom) ?? TL_ZOOMS[1];
   const t0 = startOfToday();
   const xOf = (dateStr) => TL_X0 + Math.round((parseISO(dateStr) - t0) / 86400000) * zoom.px;
@@ -2582,10 +2585,30 @@ function areaCardNode(a, today = iso(startOfToday())) {
   const mine = openTasks.filter((t) => t.area_id === a.id);
   const late = mine.filter((t) => dueBucket(t, today) === "overdue").length;
   const nn = notes.filter((x) => x.area_id === a.id).length;
-  return h("button", { type: "button", class: "area-card" + areaColor(a.id), onClick: () => goArea(a.id) },
+  return h("button", { type: "button", class: "area-card" + areaColor(a.id) + (late ? " has-late" : ""), onClick: () => goArea(a.id) },
     h("span", { class: "ac-name" }, h("span", { class: "dot" }), a.name),
     h("span", { class: "ac-num" }, String(mine.length), h("small", {}, " offen")),
     h("span", { class: "ac-sub" }, nn === 0 ? "Keine Notizen" : `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+}
+
+// Wochenleiste: Montag bis Sonntag der laufenden Woche mit der Zahl der offenen Aufgaben je Tag; Antippen zeigt die Aufgaben dieses Tages.
+function weekCard(today) {
+  const monday = addDays(endOfWeek(), -6);
+  const cells = Array.from({ length: 7 }, (_, i) => {
+    const day = addDays(monday, i), key = iso(day);
+    const n = openTasks.filter((t) => t.due_date === key).length;
+    const past = key < today;
+    const full = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" }).format(day);
+    return h("button", {
+      type: "button", disabled: !n, class: "wk-day" + (key === today ? " today" : "") + (past ? " past" : "") + (n && past ? " late" : "") + (n ? "" : " empty"),
+      "aria-label": `${full}: ${n === 0 ? "nichts fällig" : n === 1 ? "1 Aufgabe" : n + " Aufgaben"}`,
+      onClick: () => goTasks({ type: "day", date: key }),
+    },
+      h("span", { class: "wk-name" }, new Intl.DateTimeFormat("de-DE", { weekday: "short" }).format(day).replace(".", "")),
+      h("span", { class: "wk-date" }, String(day.getDate())),
+      h("span", { class: "wk-n" }, n ? String(n) : "·"));
+  });
+  return dashCard("Diese Woche", h("div", { class: "weekstrip" }, ...cells));
 }
 
 function renderDash() {
@@ -2608,6 +2631,12 @@ function renderDash() {
         return age === null || age >= 30
           ? h("button", { type: "button", class: "btn small ghost backup-nudge", onClick: openBackupDialog }, age === null ? "💾 Noch keine Sicherung – jetzt sichern" : `💾 Letzte Sicherung vor ${age} Tagen – jetzt sichern`)
           : null;
+      })(),
+      (() => { // Hinweis, solange in der Ausweich-Area "Unsortiert" noch etwas liegt
+        const u = areas.find((a) => a.name.trim().toLowerCase() === "unsortiert");
+        const n = u ? openTasks.filter((t) => t.area_id === u.id).length + notes.filter((x) => x.area_id === u.id).length : 0;
+        return n ? h("button", { type: "button", class: "btn small ghost backup-nudge", onClick: () => openSortDialog(u.id) },
+          `📥 ${n} ${n === 1 ? "Eintrag" : "Einträge"} in „Unsortiert“ – jetzt zuordnen`) : null;
       })()),
     h("button", { type: "button", class: "btn primary dash-new", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"));
 
@@ -2671,7 +2700,11 @@ function renderDash() {
     urgent.length ? h("ul", { class: "list t-tasks" }, thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", ""]), ...urgent.map(taskRow))
       : h("p", { class: "hint dash-empty" }, "Nichts Dringendes. 🎉"),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => goTasks({ type: "open" }) }, "Alle offenen Aufgaben →"));
-  const latest = areaNotes().sort((a, b) => (b.pinned_at ? 1 : 0) - (a.pinned_at ? 1 : 0) || (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
+  const pinnedNotes = areaNotes().filter((n) => n.pinned_at).sort((a, b) => (a.pinned_at < b.pinned_at ? 1 : -1)).slice(0, 5);
+  const pinnedCard = pinnedNotes.length ? dashCard("Angeheftete Notizen",
+    h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", "", "Geändert"]), ...pinnedNotes.map(noteRow)),
+    h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →")) : null;
+  const latest = areaNotes().filter((n) => !n.pinned_at).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).slice(0, 5);
   const notesCard = dashCard("Neueste Notizen",
     latest.length ? h("ul", { class: "list t-notes" }, thead(["", "Name", "Zuordnung", "", "Geändert"]), ...latest.map(noteRow))
       : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
@@ -2685,10 +2718,23 @@ function renderDash() {
     dashFold = !fold.open; // das Klicken schaltet erst danach um
     try { localStorage.setItem("dashFold", dashFold ? "1" : "0"); } catch { /* ohne Speicher weiter */ }
   });
-  d.replaceChildren(head, kpis, urgentCard, fold, timelineCard(today), areaCards, resCards, notesCard);
+  // Zeitleiste ebenfalls einklappbar (auf dem Handy standardmäßig zu)
+  const tlSummary = h("summary", {}, "Zeitleiste: alle Termine auf einer Linie");
+  const tlFoldEl = h("details", { class: "dash-fold tl-fold", open: tlFold ?? window.matchMedia("(min-width: 900px)").matches },
+    tlSummary, h("div", { class: "dash-fold-body" }, timelineCard(today)));
+  tlSummary.addEventListener("click", () => {
+    tlFold = !tlFoldEl.open;
+    try { localStorage.setItem("tlFold", tlFold ? "1" : "0"); } catch { /* ohne Speicher weiter */ }
+  });
+  tlFoldEl.addEventListener("toggle", () => { // beim Aufklappen an die zuletzt gewählte Stelle scrollen
+    const tl = tlFoldEl.querySelector(".tl-scroll");
+    if (tlFoldEl.open && tl) tl.scrollLeft = tlState.scroll ?? 0;
+  });
+  // Reihenfolge: Alltägliches oben (jetzt wichtig, Woche, Areas, Ressourcen, Notizen), Auswertungen unten (Zeitleiste, Diagramme)
+  d.replaceChildren(...[head, kpis, urgentCard, weekCard(today), areaCards, resCards, pinnedCard, notesCard, tlFoldEl, fold].filter(Boolean));
   // Zeitleiste erst jetzt scrollen (sie hängt nun in der Seite): zuletzt gewählte Stelle, sonst Anfang mit Überfälligem und heute
   const tl = d.querySelector(".tl-scroll");
-  if (tl) tl.scrollLeft = tlState.scroll ?? 0;
+  if (tl && tl.offsetWidth > 0) tl.scrollLeft = tlState.scroll ?? 0;
 }
 
 // ---------- Umschalter Aufgaben / Notizen ----------
