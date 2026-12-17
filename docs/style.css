@@ -625,3 +625,31 @@ dialog.cook::backdrop { background: var(--bg); }
 
 /* ---------- Etappe 1: Handy ---------- */
 @media (max-width: 640px) { .dash-areas { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------- Etappe 2: Übersicht und Kopfzeile ---------- */
+.dash-fold > summary { list-style: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); font-weight: 600; color: var(--muted); }
+.dash-fold > summary::-webkit-details-marker { display: none; }
+.dash-fold > summary::before { content: "▸"; display: inline-block; transition: transform .15s; }
+.dash-fold[open] > summary::before { transform: rotate(90deg); }
+.dash-fold > summary:hover { background: var(--hover); }
+.dash-fold[open] > .dash-grid { margin-top: 14px; }
+
+.fab { display: none; }
+@media (max-width: 899px) {
+  /* Seitenüberschrift wiederholt nur den gewählten Reiter: auf dem Handy nur für Vorlese-Programme da */
+  .page-head { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .main { padding-top: 12px; }
+  /* Kacheln schlanker */
+  .kpis { gap: 8px; }
+  .kpi { padding: 8px 12px; }
+  .kpi-n { font-size: 1.5rem; }
+  .kpi-s { display: none; }
+  /* Plus-Knopf statt der breiten Neu-Knöpfe */
+  .big-new, .dash-new { display: none; }
+  .fab { display: grid; place-items: center; position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom) + var(--bottom-nav-h, 0px));
+    width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%; background: var(--primary); color: var(--primary-text);
+    font-size: 2rem; line-height: 1; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); z-index: 10; }
+  .fab:active { transform: scale(.94); }
+  .fab[hidden] { display: none; }
+}

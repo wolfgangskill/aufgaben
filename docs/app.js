@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "33";
+const APP_VERSION = "34";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -155,6 +155,8 @@ let openTasks = [];
 let doneTasks = [];
 let view = { type: "open", areaId: null }; // open | today | done | area | resource | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
+// Übersicht: Diagramme ein- oder ausgeklappt (null = Standard: am Mac auf, auf dem Handy zu). Merkt sich die letzte Wahl auf diesem Gerät.
+let dashFold = (() => { try { const v = localStorage.getItem("dashFold"); return v === null ? null : v === "1"; } catch { return null; } })();
 let ui = {};          // Verweise auf Bereiche der Oberfläche
 
 // Notizen
@@ -2811,7 +2813,7 @@ function renderDash() {
   // Kopf
   const head = h("div", { class: "dash-head" },
     h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText)),
-    h("button", { type: "button", class: "btn primary", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"));
+    h("button", { type: "button", class: "btn primary dash-new", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"));
 
   const kpis = taskKpis();
 
@@ -2879,8 +2881,15 @@ function renderDash() {
       : h("p", { class: "hint dash-empty" }, "Noch keine Notizen."),
     h("button", { type: "button", class: "btn small ghost dash-more", onClick: () => setPage("notes") }, "Alle Notizen →"));
 
-  d.replaceChildren(head, kpis, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)),
-    timelineCard(today), areaCards, resCards, urgentCard, notesCard);
+  // Reihenfolge: zuerst, was jetzt zu tun ist; die Diagramme lassen sich einklappen (auf dem Handy standardmäßig zu)
+  const summary = h("summary", {}, "Diagramme: Areas, Fälligkeit, erledigt");
+  const fold = h("details", { class: "dash-fold", open: dashFold ?? window.matchMedia("(min-width: 900px)").matches },
+    summary, h("div", { class: "dash-grid" }, donutCard, h("div", { class: "dash-col" }, dueCard, doneCard)));
+  summary.addEventListener("click", () => {
+    dashFold = !fold.open; // das Klicken schaltet erst danach um
+    try { localStorage.setItem("dashFold", dashFold ? "1" : "0"); } catch { /* ohne Speicher weiter */ }
+  });
+  d.replaceChildren(head, kpis, urgentCard, fold, timelineCard(today), areaCards, resCards, notesCard);
   // Zeitleiste erst jetzt scrollen (sie hängt nun in der Seite): zuletzt gewählte Stelle, sonst Anfang mit Überfälligem und heute
   const tl = d.querySelector(".tl-scroll");
   if (tl) tl.scrollLeft = tlState.scroll ?? 0;
@@ -2911,6 +2920,12 @@ function renderTabs() {
   ui.projectsPage.hidden = isSearching() || page !== "projects";
   ui.areasPage.hidden = isSearching() || page !== "areas";
   ui.resourcesPage.hidden = isSearching() || page !== "resources";
+  // Runder Plus-Knopf (nur auf dem Handy): neue Aufgabe, im Reiter Notizen eine neue Notiz
+  if (ui.fab) {
+    const canTask = areas.length > 0 || (FEATURES.resources && resources.length > 0);
+    ui.fab.hidden = !(page === "notes" ? areas.length > 0 && !notesError : ["dash", "tasks"].includes(page) && canTask);
+    ui.fab.setAttribute("aria-label", page === "notes" ? "Neue Notiz" : "Neue Aufgabe");
+  }
   renderSearch();
 }
 
@@ -2937,6 +2952,7 @@ function showApp() {
     resources: buildResourcesPage(),
     search: buildSearch(),
   };
+  ui.fab = h("button", { type: "button", class: "fab", "aria-label": "Neu anlegen", onClick: () => (page === "notes" ? openNewNoteDialog() : openNewTaskDialog()) }, "+");
   ui.dashPage = ui.dash;
   ui.taskKpis = h("div");
   ui.tasksPage = h("section", { class: "page-stack" }, ui.taskKpis, ui.newTask, h("section", { class: "card dash-card list-card" }, ui.filters, ui.list));
@@ -2958,7 +2974,8 @@ function showApp() {
       ui.tabs),
     h("main", { class: "main" },
       h("header", { class: "page-head" }, ui.title),
-      ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page)));
+      ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page),
+    ui.fab));
   renderTabs();
 
   load();
