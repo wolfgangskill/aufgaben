@@ -7,6 +7,8 @@
 //   POST {title, area_id}  -> wie oben, aber mit der id der Area
 //   POST {note, area}      -> legt eine Notiz an (nur Text, max. 20000 Zeichen)
 //   POST {kind, text, area} -> kind = "Aufgabe" oder "Notiz" (Groß/Klein egal), text = der Inhalt
+//   Ohne Angabe von area/area_id landet der Eintrag in der Ausweich-Area "Unsortiert" (wird angelegt, falls es sie nicht gibt).
+//   Ist eine Area angegeben, aber unbekannt, kommt weiter ein Fehler (404), damit sich Tippfehler nicht still verstecken.
 //   Jede Antwort enthält "message" (kurzer Text zum Anzeigen, z. B. in einer Mitteilung des Kurzbefehls).
 //
 // Schutz: Jede Anfrage braucht den Header "x-capture-token" mit dem
@@ -31,6 +33,7 @@ const supabase = createClient(
   { auth: { persistSession: false } },
 );
 const CAPTURE_TOKEN = Deno.env.get("CAPTURE_TOKEN") ?? "";
+const FALLBACK_AREA = "Unsortiert";
 
 function json(body: Record<string, unknown>, status = 200): Response {
   if (body.message === undefined && typeof body.error === "string") body = { ...body, message: "Fehler: " + body.error };
@@ -68,7 +71,7 @@ Deno.serve(async (req) => {
 
   const { data: areas, error: areaError } = await supabase
     .from("areas")
-    .select("id, name")
+    .select("id, name, sort_order")
     .eq("user_id", userId)
     .order("sort_order")
     .order("name");
@@ -108,9 +111,26 @@ Deno.serve(async (req) => {
     }
 
     const wantedName = String(body.area ?? "").trim().toLowerCase();
-    const matches = (areas ?? []).filter((a) =>
-      body.area_id ? a.id === String(body.area_id) : wantedName !== "" && a.name.trim().toLowerCase() === wantedName
-    );
+    let matches: { id: string; name: string }[];
+    if (!body.area_id && wantedName === "") {
+      // Keine Area angegeben: Ausweich-Area verwenden, bei Bedarf neu anlegen (ans Ende der Liste)
+      let fallback = (areas ?? []).find((a) => a.name.trim().toLowerCase() === FALLBACK_AREA.toLowerCase());
+      if (!fallback) {
+        const last = Math.max(0, ...(areas ?? []).map((a) => a.sort_order ?? 0));
+        const { data: created, error: createError } = await supabase
+          .from("areas")
+          .insert({ user_id: userId, name: FALLBACK_AREA, sort_order: last + 1 })
+          .select("id, name, sort_order")
+          .single();
+        if (createError) return json({ error: createError.message }, 500);
+        fallback = created;
+      }
+      matches = [fallback];
+    } else {
+      matches = (areas ?? []).filter((a) =>
+        body.area_id ? a.id === String(body.area_id) : a.name.trim().toLowerCase() === wantedName
+      );
+    }
     if (matches.length === 0) return json({ error: "Area nicht gefunden" }, 404);
     if (matches.length > 1) return json({ error: "Area-Name ist nicht eindeutig" }, 409);
 
