@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "39";
+const APP_VERSION = "40";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -295,11 +295,31 @@ function needOnline() {
 }
 
 // ---------- Daten laden und speichern ----------
+// Erledigte Aufgaben: zuerst die letzten 100, per Knopf in der Liste "Erledigt" lassen sich jeweils 100 mehr laden.
+let doneLimit = 100;
+let doneMore = false;   // true, wenn es vermutlich noch ältere erledigte Aufgaben gibt
+
+// Alle Notizen in Seiten à 500 holen (neueste zuerst). Sicherheitsgrenze: 5000.
+const NOTE_PAGE = 500, NOTE_MAX = 5000;
+let notesCapped = false;
+async function loadNotes() {
+  const rows = [];
+  for (let from = 0; from < NOTE_MAX; from += NOTE_PAGE) {
+    const { data, error } = await sb.from("notes").select(NOTE_SEL)
+      .order("updated_at", { ascending: false }).order("id").range(from, from + NOTE_PAGE - 1);
+    if (error) return { data: null, error };
+    rows.push(...data);
+    if (data.length < NOTE_PAGE) { notesCapped = false; return { data: rows, error: null }; }
+  }
+  notesCapped = true;
+  return { data: rows, error: null };
+}
+
 const loadAll = () => Promise.all([
   sb.from("areas").select("*").order("sort_order").order("name"),
   sb.from("tasks").select(TASK_SEL).eq("status", "open"),
-  sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
-  sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
+  sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(doneLimit),
+  loadNotes(),
   sb.from("resources").select(RESOURCE_COLS),
 ]);
 
@@ -316,6 +336,7 @@ async function load() {
   areas = a.data;
   openTasks = o.data.map(normTask);
   doneTasks = d.data.map(normTask);
+  doneMore = d.data.length >= doneLimit;
   // Notizen und Ressourcen getrennt behandeln: Fehlen die Tabellen, sollen die Aufgaben trotzdem funktionieren.
   notesError = nt.error ? nt.error.message : null;
   notes = nt.error ? [] : nt.data.map(normNote).sort(compareNotes);
@@ -324,6 +345,7 @@ async function load() {
   sortResources();
   if (view.type === "area" && !areas.some((x) => x.id === view.areaId)) view = { type: "open", areaId: null };
   if (view.type === "resource" && !resources.some((x) => x.id === view.resourceId)) view = { type: "open", areaId: null };
+  if (notesCapped) toast(`Es gibt mehr als ${NOTE_MAX} Notizen; die ältesten werden nicht angezeigt (die Suche findet sie trotzdem).`, true);
   offline = false;
   dataTime = Date.now();
   idbSet("snapshot", { savedAt: dataTime, areas, openTasks, doneTasks, notes, resources }); // Kopie fürs Ansehen ohne Internet
@@ -646,7 +668,12 @@ function renderTasks() {
     }
     ui.list.replaceChildren(...rows);
   } else {
-    ui.list.replaceChildren(head, ...tasks.map(taskRow));
+    const more = view.type === "done" && doneMore
+      ? [h("li", { class: "empty more-done" },
+          h("p", {}, `Angezeigt werden die letzten ${doneTasks.length} erledigten Aufgaben. Ältere findest du mit der Suche oder hier:`),
+          h("button", { type: "button", class: "btn", onClick: () => { doneLimit += 100; load(); } }, "100 weitere laden"))]
+      : [];
+    ui.list.replaceChildren(head, ...tasks.map(taskRow), ...more);
   }
 }
 
