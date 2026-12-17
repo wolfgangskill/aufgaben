@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "35";
+const APP_VERSION = "36";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1764,6 +1764,95 @@ function openPushDialog() {
   paint();
 }
 
+// ---------- Datensicherung (alles als eine Datei auf dem Gerät ablegen) ----------
+const BACKUP_KEY = "lastBackup";
+const IS_TOUCH = navigator.maxTouchPoints > 0; // iPhone und iPad; ein Mac meldet 0
+function backupAgeDays() {
+  let v = null;
+  try { v = localStorage.getItem(BACKUP_KEY); } catch { /* ohne Speicher weiter */ }
+  return v ? Math.max(0, Math.floor((Date.now() - new Date(v).getTime()) / 86400000)) : null;
+}
+const ageText = (d) => (d === null ? "Noch nie gesichert." : d === 0 ? "Zuletzt gesichert: heute." : `Zuletzt gesichert: vor ${d} ${d === 1 ? "Tag" : "Tagen"}.`);
+
+// Holt alle Zeilen einer Tabelle (die Datenbank liefert höchstens 1000 pro Abfrage).
+async function fetchAllRows(table, cols, order) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    let q = sb.from(table).select(cols);
+    if (order) q = q.order(order);
+    const { data, error } = await q.range(from, from + 999);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
+}
+
+async function buildBackup() {
+  const spec = [
+    ["areas", "*", "id"], ["tasks", TASK_COLS, "id"], ["notes", NOTE_COLS, "id"], ["resources", "*", "id"], ["projects", "*", "id"],
+    ["tags", "*", "id"], ["attachments", "*", "id"], ["note_tasks", "*", null], ["task_tags", "*", null], ["note_tags", "*", null],
+  ];
+  const tables = {}, counts = {};
+  for (const [name, cols, order] of spec) { tables[name] = await fetchAllRows(name, cols, order); counts[name] = tables[name].length; }
+  const stamp = new Date();
+  return { counts, name: `aufgaben-sicherung-${iso(stamp)}.json`,
+    json: JSON.stringify({ app: "Aufgaben", app_version: APP_VERSION, created_at: stamp.toISOString(),
+      hinweis: "Hochgeladene Dateien und Fotos sind nicht enthalten, nur ihre Namen (Tabelle attachments).", counts, tables }, null, 1) };
+}
+
+function openBackupDialog() {
+  const dlg = h("dialog");
+  const status = h("p", { class: "push-status" }, ageText(backupAgeDays()));
+  const actions = h("div", { class: "push-actions" });
+  const note = h("p", { class: "hint" }, "Die Sicherung ist eine Datei mit allen Areas, Aufgaben (auch erledigten), Notizen, Ressourcen und Verknüpfungen. Hochgeladene Fotos und Dateien sind nicht dabei, nur ihre Namen. Die Datei enthält private Daten: nur bei dir aufbewahren, nie in ein öffentliches Verzeichnis legen.");
+  let result = null;
+
+  async function save() {
+    const file = new File([result.json], result.name, { type: "application/json" });
+    if (IS_TOUCH && navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); } catch (e) { if (e.name === "AbortError") return false; throw e; }
+    } else {
+      const url = URL.createObjectURL(file);
+      const a = h("a", { href: url, download: result.name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    try { localStorage.setItem(BACKUP_KEY, new Date().toISOString()); } catch { /* ohne Speicher weiter */ }
+    status.textContent = ageText(0);
+    renderDash();
+    return true;
+  }
+  const countsText = (c) => `${c.tasks} ${c.tasks === 1 ? "Aufgabe" : "Aufgaben"}, ${c.notes} ${c.notes === 1 ? "Notiz" : "Notizen"}, ${c.areas} ${c.areas === 1 ? "Area" : "Areas"}, ${c.resources} ${c.resources === 1 ? "Ressource" : "Ressourcen"}`;
+
+  async function create(btn) {
+    btn.disabled = true; btn.textContent = "Sichere …";
+    try {
+      result = await buildBackup();
+      // Am Mac wird die Datei gleich gespeichert. Auf dem Handy braucht „Teilen“ einen frischen Fingertipp, darum ein zweiter Knopf.
+      if (IS_TOUCH) {
+        status.textContent = "Bereit: " + countsText(result.counts) + ".";
+        actions.replaceChildren(h("button", { type: "button", class: "btn primary", onClick: async (e) => {
+          try { if (await save()) toast("Sicherung gespeichert"); } catch (err) { toast("Nicht gespeichert: " + err.message, true); }
+        } }, "Datei speichern"));
+      } else {
+        await save();
+        status.textContent = ageText(0) + " (" + countsText(result.counts) + ")";
+        toast("Sicherung im Ordner „Downloads“ gespeichert");
+        btn.disabled = false; btn.textContent = "Noch einmal sichern";
+      }
+    } catch (e) {
+      toast("Sicherung fehlgeschlagen: " + e.message, true);
+      btn.disabled = false; btn.textContent = "Sicherung erstellen";
+    }
+  }
+  const go = h("button", { type: "button", class: "btn primary", onClick: () => create(go) }, "Sicherung erstellen");
+  actions.append(go);
+  dlg.append(h("div", { class: "sheet" },
+    h("h2", {}, "💾 Datensicherung"), status, actions, note,
+    h("div", { class: "row-actions" }, h("span"), h("div", { class: "right" }, h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Schließen")))));
+  showDialog(dlg, { focusDialog: true });
+}
+
 // ---------- Kochmodus (Rezepte: Zutaten und Schritte groß, eins nach dem anderen) ----------
 const isRecipe = (note) => !!note.resource_id && /rezept/i.test(resourceOf(note.resource_id)?.name ?? "");
 
@@ -2842,7 +2931,13 @@ function renderDash() {
 
   // Kopf
   const head = h("div", { class: "dash-head" },
-    h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText)),
+    h("div", {}, h("p", { class: "dash-greet" }, greet), h("p", { class: "hint" }, dateText),
+      (() => { // Erinnerung, wenn die letzte Sicherung 30 Tage oder länger her ist
+        const age = backupAgeDays();
+        return age === null || age >= 30
+          ? h("button", { type: "button", class: "btn small ghost backup-nudge", onClick: openBackupDialog }, age === null ? "💾 Noch keine Sicherung – jetzt sichern" : `💾 Letzte Sicherung vor ${age} Tagen – jetzt sichern`)
+          : null;
+      })()),
     h("button", { type: "button", class: "btn primary dash-new", onClick: () => openNewTaskDialog() }, "+ Neue Aufgabe"));
 
   const kpis = taskKpis();
@@ -2999,6 +3094,7 @@ function showApp() {
       h("div", { class: "side-actions" },
         FEATURES.tags ? h("button", { type: "button", class: "btn small ghost", onClick: openTagsDialog }, "Tags") : null,
         h("button", { type: "button", class: "btn small ghost", onClick: openPushDialog, title: "Morgen-Übersicht als Mitteilung" }, "🔔"),
+        h("button", { type: "button", class: "btn small ghost", onClick: openBackupDialog, title: "Alle Daten als Datei sichern" }, "💾 Sichern"),
         h("button", { type: "button", class: "btn small ghost", onClick: () => sb.auth.signOut() }, "Abmelden")),
       ui.search.bar,
       ui.tabs),

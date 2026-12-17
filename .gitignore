@@ -10,3 +10,6 @@
 
 # Notion-Exporte enthalten private Daten, nie einchecken
 *.zip
+
+# Datensicherungen aus der App enthalten private Daten, nie einchecken
+aufgaben-sicherung-*.json

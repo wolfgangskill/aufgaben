@@ -680,3 +680,5 @@ dialog.cook::backdrop { background: var(--bg); }
   /* Pillen-Leiste: rechts blasser Rand als Hinweis, dass man wischen kann */
   .filters { padding-right: 36px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 }
+
+.backup-nudge { margin: 4px 0 0 -10px; color: var(--accent); }
