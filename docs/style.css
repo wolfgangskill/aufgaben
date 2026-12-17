@@ -647,9 +647,36 @@ dialog.cook::backdrop { background: var(--bg); }
   .kpi-s { display: none; }
   /* Plus-Knopf statt der breiten Neu-Knöpfe */
   .big-new, .dash-new { display: none; }
-  .fab { display: grid; place-items: center; position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom) + var(--bottom-nav-h, 0px));
+  .fab { display: grid; place-items: center; position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + var(--bottom-nav-h, env(safe-area-inset-bottom)));
     width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%; background: var(--primary); color: var(--primary-text);
     font-size: 2rem; line-height: 1; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); z-index: 10; }
   .fab:active { transform: scale(.94); }
   .fab[hidden] { display: none; }
+}
+
+/* ---------- Etappe 3: Navigation unten, Gruppen, Pillen-Leiste ---------- */
+.group-head { list-style: none; margin-top: 6px; }
+.group-head button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 8px; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; font-weight: 600; color: var(--muted); }
+.group-head button:hover { background: var(--hover); }
+.group-head .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bk); flex: none; }
+.group-head .count { font-weight: 400; font-size: .85em; }
+.group-head button::after { content: "▾"; margin-left: auto; transition: transform .15s; }
+.group-head button[aria-expanded="false"]::after { transform: rotate(90deg); }
+.group-head.bk-overdue button { color: var(--danger); }
+.filters { position: relative; }
+
+@media (max-width: 899px) {
+  :root { --bottom-nav-h: calc(60px + env(safe-area-inset-bottom)); }
+  /* Navigation wie bei iPhone-Apps: feste Leiste unten, mit dem Daumen erreichbar */
+  .side .seg { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; height: var(--bottom-nav-h); margin: 0; gap: 0;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-radius: 0; border-width: 1px 0 0; background: var(--side); }
+  .side .seg-btn { flex-direction: column; justify-content: center; gap: 1px; min-height: 0; padding: 0 2px; font-size: .7rem; line-height: 1.2; background: none; box-shadow: none; }
+  .side .seg-btn .nav-icon { display: block; width: auto; font-size: 1.25rem; line-height: 1.1; }
+  .side .seg-btn .count { margin: 0; font-size: .9em; }
+  .side .seg-btn[aria-selected="true"] { background: none; box-shadow: none; color: var(--primary); }
+  .side .seg-btn[aria-selected="true"] .nav-icon { color: var(--primary); }
+  .main { padding-bottom: calc(96px + var(--bottom-nav-h)); }
+  #toast { inset: auto auto calc(20px + var(--bottom-nav-h)) 50%; }
+  /* Pillen-Leiste: rechts blasser Rand als Hinweis, dass man wischen kann */
+  .filters { padding-right: 36px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 }

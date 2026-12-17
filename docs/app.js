@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "34";
+const APP_VERSION = "35";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -153,6 +153,7 @@ function nextRepeatDate(dueStr, unit, every, todayStr) {
 let areas = [];
 let openTasks = [];
 let doneTasks = [];
+let collapsedGroups = new Set(); // eingeklappte Fälligkeits-Gruppen in der Aufgabenliste (overdue, today, …)
 let view = { type: "open", areaId: null }; // open | today | done | area | resource | bucket (bucket: overdue | today | week | later | none)
 let appMounted = false;
 // Übersicht: Diagramme ein- oder ausgeklappt (null = Standard: am Mac auf, auf dem Handy zu). Merkt sich die letzte Wahl auf diesem Gerät.
@@ -673,6 +674,7 @@ function renderTasks() {
     type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(c.active),
     onClick: () => { view = c.go; render(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
+  revealActiveChip(ui.filters);
 
   // Formular nur zeigen, wenn es Areas gibt
   const hasAreas = areas.length > 0;
@@ -691,7 +693,34 @@ function renderTasks() {
       view.type === "done" ? "Noch nichts erledigt." : "Keine offenen Aufgaben. 🎉"));
     return;
   }
-  ui.list.replaceChildren(thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]), ...tasks.map(taskRow));
+  const head = thead(["", "Name", "Zuordnung", "Fällig", "Dringlichkeit", COL_TAGS]);
+  // Offene Listen nach Fälligkeit gruppieren (Überfällig, Heute, Diese Woche, …); die Gruppen lassen sich einklappen.
+  if (["open", "today", "area", "resource"].includes(view.type)) {
+    const rows = [head];
+    for (const [key, label] of BUCKETS) {
+      const items = tasks.filter((t) => dueBucket(t, today) === key);
+      if (!items.length) continue;
+      const closed = collapsedGroups.has(key);
+      rows.push(h("li", { class: "group-head bk-" + key },
+        h("button", {
+          type: "button", "aria-expanded": String(!closed),
+          onClick: () => { if (closed) collapsedGroups.delete(key); else collapsedGroups.add(key); renderTasks(); },
+        }, h("span", { class: "dot" }), label, h("span", { class: "count" }, String(items.length)))));
+      if (!closed) rows.push(...items.map(taskRow));
+    }
+    ui.list.replaceChildren(...rows);
+  } else {
+    ui.list.replaceChildren(head, ...tasks.map(taskRow));
+  }
+}
+
+// Zeigt in einer waagrecht verschiebbaren Pillen-Leiste die gewählte Pille, falls sie außerhalb des sichtbaren Bereichs liegt.
+function revealActiveChip(bar) {
+  const act = bar.querySelector('[aria-pressed="true"]');
+  if (!act || bar.scrollWidth <= bar.clientWidth) return;
+  const l = act.offsetLeft, r = l + act.offsetWidth, v = bar.scrollLeft, w = bar.clientWidth;
+  if (l < v) bar.scrollLeft = Math.max(0, l - 12);
+  else if (r > v + w) bar.scrollLeft = r - w + 40;
 }
 
 // Kleines Etikett "▸ Projektname" neben der Area (nichts, wenn kein Projekt zugeordnet ist).
@@ -1959,6 +1988,7 @@ function renderNotes() {
     type: "button", class: "chip" + (c.ac ?? ""), "aria-pressed": String(noteView.areaId === c.area),
     onClick: () => { noteView.areaId = c.area; renderNotes(); },
   }, c.label, c.count ? h("span", { class: "count" }, String(c.count)) : null)));
+  revealActiveChip(n.filters);
 
   const weekAgo = Date.now() - 7 * 86400000;
   n.kpis.replaceChildren(h("div", { class: "kpis" },
