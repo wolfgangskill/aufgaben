@@ -6,12 +6,12 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "36";
+const APP_VERSION = "37";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
 // Nur diese Spalten laden (die Suchspalte "search" wird nicht mit übertragen).
-const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, repeat_unit, repeat_every, completed_at, created_at, updated_at";
+const TASK_COLS = "id, area_id, resource_id, project_id, title, details, status, due_date, priority, repeat_unit, repeat_every, next_task_id, completed_at, created_at, updated_at";
 const NOTE_COLS = "id, area_id, project_id, resource_id, body, pinned_at, created_at, updated_at";
 // Mit eingebetteten Tag-Verknüpfungen (ein Aufruf liefert Eintrag und seine Tags).
 const TASK_SEL = TASK_COLS + ", task_tags(tag_id), note_tasks(note_id)";
@@ -384,14 +384,64 @@ async function deleteTask(id) {
   render();
 }
 
+// Kleine Ja/Nein-Frage als Fenster. Ergebnis: true (Ja), false (Nein) oder null (abgebrochen, z. B. mit Escape).
+function askChoice(title, text, yesLabel, noLabel) {
+  return new Promise((resolve) => {
+    const dlg = h("dialog");
+    let answer = null;
+    const pick = (v) => () => { answer = v; dlg.close(); };
+    dlg.append(h("div", { class: "sheet" }, h("h2", {}, title), h("p", {}, text),
+      h("div", { class: "row-actions" },
+        h("button", { type: "button", class: "btn", onClick: pick(false) }, noLabel),
+        h("button", { type: "button", class: "btn primary", onClick: pick(true) }, yesLabel))));
+    dlg.addEventListener("close", () => resolve(answer));
+    showDialog(dlg, { focusDialog: true });
+  });
+}
+
 async function toggleDone(task) {
   const next = task.status === "done" ? "open" : "done";
   const before = { ...task };
   const repeating = next === "done" && task.repeat_unit && task.due_date;
-  applyTask({ ...task, status: next, completed_at: next === "done" ? new Date().toISOString() : null });
+
+  // Wieder öffnen, obwohl die nächste Aufgabe der Reihe schon angelegt ist: sonst gäbe es sie doppelt.
+  let dropNext = null;   // die nächste Aufgabe, die entfernt wird (ihre Wiederholung geht auf diese hier über)
+  if (next === "open" && task.next_task_id) {
+    await ensureTasks([task.next_task_id]);
+    const nt = taskById(task.next_task_id);
+    if (nt && nt.status === "open") {
+      const ok = await askChoice("Nächste Aufgabe schon angelegt",
+        `Von dieser wiederkehrenden Aufgabe gibt es schon die nächste (${nt.due_date ? dueLabel(nt.due_date) : "ohne Datum"}). Soll sie entfernt werden, damit nichts doppelt ist?`,
+        "Ja, entfernen", "Nein, beide behalten");
+      if (ok === null) return;      // abgebrochen: nichts ändern
+      if (ok) dropNext = nt;
+    }
+  }
+
+  applyTask({ ...task, status: next, completed_at: next === "done" ? new Date().toISOString() : null, ...(next === "open" ? { next_task_id: null } : {}) });
   render();
   let created = null;
   try {
+    if (next === "open" && task.next_task_id) {
+      // Wiedereröffnet: Verknüpfung lösen; bei „entfernen“ übernimmt diese Aufgabe die Wiederholung zurück.
+      const patch = { status: "open", next_task_id: null,
+        ...(dropNext && task.due_date ? { repeat_unit: dropNext.repeat_unit, repeat_every: dropNext.repeat_every } : {}) };
+      const { data, error } = await sb.from("tasks").update(patch).eq("id", task.id).select(TASK_COLS).single();
+      if (error) throw error;
+      applyTask({ ...data, tag_ids: task.tag_ids ?? [] });
+      if (dropNext) {
+        const del = await sb.from("tasks").delete().eq("id", dropNext.id);
+        if (del.error) toast("Wieder geöffnet, aber die nächste Aufgabe ließ sich nicht entfernen: " + del.error.message, true);
+        else {
+          openTasks = openTasks.filter((t) => t.id !== dropNext.id);
+          doneTasks = doneTasks.filter((t) => t.id !== dropNext.id);
+          extraTasks.delete(dropNext.id);
+          toast("Wieder geöffnet. Die nächste Aufgabe wurde entfernt.");
+        }
+      }
+      render();
+      return;
+    }
     if (repeating) {
       // Erst die nächste Aufgabe anlegen; klappt das nicht, bleibt die alte unverändert offen.
       const due = nextRepeatDate(task.due_date, task.repeat_unit, task.repeat_every, iso(startOfToday()));
@@ -403,7 +453,7 @@ async function toggleDone(task) {
       created = ins.data;
     }
     // Die erledigte Aufgabe verliert die Wiederholung; sie lebt in der neuen weiter.
-    const patch = repeating ? { status: next, repeat_unit: null, repeat_every: null } : { status: next };
+    const patch = repeating ? { status: next, repeat_unit: null, repeat_every: null, next_task_id: created.id } : { status: next };
     const { data, error } = await sb.from("tasks").update(patch).eq("id", task.id).select(TASK_COLS).single();
     if (error) {
       if (created) await sb.from("tasks").delete().eq("id", created.id);

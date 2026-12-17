@@ -17,6 +17,7 @@ Persönliche Aufgabenliste und Notizen als Web-App (PWA). Jede Aufgabe und jede 
 - `supabase/12_repeat.sql` – Wiederkehrende Aufgaben (Spalten `repeat_unit`, `repeat_every`).
 - `supabase/13_push.sql` – Morgen-Übersicht als Mitteilung (Tabellen `push_subscriptions`, `push_log`, Zeitplan 07:30 deutsche Zeit). Dazu die Edge Function `daily-digest` und die Secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
 - `supabase/14_digest_retry.sql` – Zeitplan der Morgen-Übersicht: alle 30 Minuten von 05:00 bis 08:30 UTC; die Funktion `daily-digest` sendet nur zwischen 07:30 und 09:30 deutscher Zeit und versucht es bei einem Fehler erneut.
+- `supabase/15_next_task.sql` – Spalte `next_task_id`: beim Abhaken einer wiederkehrenden Aufgabe merkt sich die erledigte die neu angelegte nächste; beim Wiedereröffnen fragt die App, ob die nächste entfernt werden soll (keine Doppelten).
 - `supabase/functions/capture/` – kleine Funktion für die Schnellerfassung (Kurzbefehle).
 
 Die App hat unten in der Seitenleiste den Knopf „💾 Sichern“: er speichert alle Daten als eine JSON-Datei auf dem Gerät (`aufgaben-sicherung-*.json`, steht in `.gitignore`). Hochgeladene Dateien sind nicht enthalten.
