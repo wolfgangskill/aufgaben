@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "32";
+const APP_VERSION = "33";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -2352,7 +2352,7 @@ function resourceCardNode(r, today = iso(startOfToday())) {
   return h("button", { type: "button", class: "area-card ac ac-r", onClick: () => goResource(r.id) },
     h("span", { class: "ac-name" }, h("span", { class: "dot" }), "◆ " + r.name),
     h("span", { class: "ac-num" }, String(nn), h("small", {}, nn === 1 ? " Notiz" : " Notizen")),
-    h("span", { class: "ac-sub" }, `${mine.length} ${mine.length === 1 ? "offene Aufgabe" : "offene Aufgaben"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+    h("span", { class: "ac-sub" }, mine.length === 0 ? "Keine offenen Aufgaben" : `${mine.length} ${mine.length === 1 ? "offene Aufgabe" : "offene Aufgaben"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
 }
 
 function renderResources() {
@@ -2686,7 +2686,7 @@ function timelineCard(today) {
   function paintPanel() {
     const g = selected();
     stage.querySelectorAll(".tl-dot").forEach((n) => n.setAttribute("aria-pressed", String(n.dataset.key === tlState.sel)));
-    if (!g) { panel.replaceChildren(h("p", { class: "hint" }, "Tippe einen Punkt oder eine Karte an. Bei einem Tag mit mehreren Aufgaben erscheint hier die ganze Liste.")); return; }
+    if (!g) { panel.replaceChildren(h("p", { class: "hint" }, "Wische nach links und rechts, um die Zeit zu verschieben. Tippe einen Punkt oder eine Karte an; bei einem Tag mit mehreren Aufgaben erscheint hier die ganze Liste.")); return; }
     panel.replaceChildren(
       h("div", { class: "tl-panel-head" }, h("strong", {}, g.label), g.rel ? h("span", { class: "tl-rel" }, g.rel) : null,
         h("button", { type: "button", class: "btn small ghost", onClick: () => { tlState.sel = null; paintPanel(); } }, "Schließen")),
@@ -2782,7 +2782,7 @@ function taskKpis() {
     kpiTile("Heute fällig", count.today, count.today ? "" : "Nichts für heute", "bk-today", () => goTasks({ type: "bucket", bucket: "today" })),
     kpiTile("Überfällig", count.overdue, count.overdue ? "Hier zuerst ansehen" : "Alles im Plan", "bk-overdue" + (count.overdue ? " alert" : ""), () => goTasks({ type: "bucket", bucket: "overdue" })),
     kpiTile("Diese Woche", count.week, "bis Sonntag", "bk-week", () => goTasks({ type: "bucket", bucket: "week" })),
-    kpiTile("Offen gesamt", openTasks.length, `${areaNotes().length} Notizen`, "bk-all", () => goTasks({ type: "open" })));
+    kpiTile("Offen gesamt", openTasks.length, count.none ? `${count.none} ohne Datum` : "Alle haben ein Datum", "bk-all", () => goTasks({ type: "open" })));
 }
 
 // Area-Karte (Übersicht und Areas-Seite)
@@ -2793,7 +2793,7 @@ function areaCardNode(a, today = iso(startOfToday())) {
   return h("button", { type: "button", class: "area-card" + areaColor(a.id), onClick: () => goArea(a.id) },
     h("span", { class: "ac-name" }, h("span", { class: "dot" }), a.name),
     h("span", { class: "ac-num" }, String(mine.length), h("small", {}, " offen")),
-    h("span", { class: "ac-sub" }, `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
+    h("span", { class: "ac-sub" }, nn === 0 ? "Keine Notizen" : `${nn} ${nn === 1 ? "Notiz" : "Notizen"}`, late ? h("span", { class: "badge overdue" }, `${late} überfällig`) : null));
 }
 
 function renderDash() {
