@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "37";
+const APP_VERSION = "38";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -263,22 +263,77 @@ function applyTask(row) {
   }
 }
 
+// ---------- Offline-Kopie: letzter Datenstand auf dem Gerät (nur zum Ansehen ohne Internet) ----------
+let offline = false;    // true, solange die Daten nicht erreichbar sind
+let dataTime = null;    // Zeitpunkt (ms) des angezeigten Datenstands
+const isNetworkError = (e) => !navigator.onLine || /fetch|network|load failed|timeout/i.test(e?.message ?? String(e ?? ""));
+const idbOpen = () => new Promise((res, rej) => {
+  const r = indexedDB.open("aufgaben-offline", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("kv");
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function idbRun(mode, fn) {
+  try {
+    const db = await idbOpen();
+    const out = await new Promise((res, rej) => {
+      const tx = db.transaction("kv", mode);
+      const req = fn(tx.objectStore("kv"));
+      tx.oncomplete = () => res(req?.result ?? null);
+      tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+    return out;
+  } catch { return null; } // ohne Speicher (z. B. privater Modus) läuft die App wie bisher, nur ohne Offline-Kopie
+}
+const idbSet = (key, val) => idbRun("readwrite", (st) => st.put(val, key));
+const idbGet = (key) => idbRun("readonly", (st) => st.get(key));
+const idbDel = (key) => idbRun("readwrite", (st) => st.delete(key));
+
+// Ohne Verbindung: Beim frischen Start die gespeicherte Kopie zeigen; läuft die App schon, bleibt der bisherige Stand stehen.
+async function showOffline() {
+  offline = true;
+  if (!areas.length && !openTasks.length && !notes.length) {
+    const snap = await idbGet("snapshot");
+    if (snap) {
+      areas = snap.areas ?? []; openTasks = snap.openTasks ?? []; doneTasks = snap.doneTasks ?? []; notes = snap.notes ?? [];
+      tags = snap.tags ?? []; projects = snap.projects ?? []; resources = snap.resources ?? [];
+      sortTags(); sortProjects(); sortResources();
+      dataTime = snap.savedAt ?? null;
+    } else {
+      toast("Keine Verbindung, und es gibt noch keine gespeicherten Daten.", true);
+    }
+  }
+  render();
+}
+// Änderungen gehen nur mit Internet; so geht nichts verloren, was später nicht gespeichert werden kann.
+function needOnline() {
+  if (!offline) return false;
+  toast("Ohne Internet geht das nicht. Du kannst die Daten nur ansehen.", true);
+  return true;
+}
+
 // ---------- Daten laden und speichern ----------
+const loadAll = () => Promise.all([
+  sb.from("areas").select("*").order("sort_order").order("name"),
+  sb.from("tasks").select(TASK_SEL).eq("status", "open"),
+  sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
+  sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
+  sb.from("tags").select("id, name"),
+  sb.from("projects").select(PROJECT_COLS),
+  sb.from("resources").select(RESOURCE_COLS),
+]);
+
 async function load() {
-  const [a, o, d, nt, tg, pr, rs] = await Promise.all([
-    sb.from("areas").select("*").order("sort_order").order("name"),
-    sb.from("tasks").select(TASK_SEL).eq("status", "open"),
-    sb.from("tasks").select(TASK_SEL).eq("status", "done").order("completed_at", { ascending: false }).limit(100),
-    sb.from("notes").select(NOTE_SEL).order("updated_at", { ascending: false }).limit(500),
-    sb.from("tags").select("id, name"),
-    sb.from("projects").select(PROJECT_COLS),
-    sb.from("resources").select(RESOURCE_COLS),
-  ]);
-  const err = a.error || o.error || d.error;
+  let res = null, failure = null;
+  try { res = await loadAll(); } catch (e) { failure = e; }
+  const err = failure ?? res[0].error ?? res[1].error ?? res[2].error;
   if (err) {
-    toast("Laden fehlgeschlagen: " + err.message, true);
+    if (isNetworkError(err)) await showOffline();
+    else toast("Laden fehlgeschlagen: " + err.message, true);
     return;
   }
+  const [a, o, d, nt, tg, pr, rs] = res;
   areas = a.data;
   openTasks = o.data.map(normTask);
   doneTasks = d.data.map(normTask);
@@ -296,6 +351,9 @@ async function load() {
   sortResources();
   if (view.type === "area" && !areas.some((x) => x.id === view.areaId)) view = { type: "open", areaId: null };
   if (view.type === "resource" && !resources.some((x) => x.id === view.resourceId)) view = { type: "open", areaId: null };
+  offline = false;
+  dataTime = Date.now();
+  idbSet("snapshot", { savedAt: dataTime, areas, openTasks, doneTasks, notes, tags, projects, resources }); // Kopie fürs Ansehen ohne Internet
   render();
 }
 
@@ -400,6 +458,7 @@ function askChoice(title, text, yesLabel, noLabel) {
 }
 
 async function toggleDone(task) {
+  if (needOnline()) return;
   const next = task.status === "done" ? "open" : "done";
   const before = { ...task };
   const repeating = next === "done" && task.repeat_unit && task.due_date;
@@ -1143,6 +1202,7 @@ function openEditDialog(task) {
 // Neue Aufgabe: ein Fenster mit allen Feldern (gleich wie beim Bearbeiten, ohne Löschen und Verknüpfungen).
 // Ist gerade eine Area gewählt (Ansicht einer Area), steht sie schon darin.
 function openNewTaskDialog() {
+  if (needOnline()) return;
   if (!areas.length && !(FEATURES.resources && resources.length)) { openAreasDialog(); return; }
   const dlg = h("dialog");
   const fields = taskFields({ area_id: view.type === "area" ? view.areaId : null, resource_id: view.type === "resource" ? view.resourceId : null }, { onChange: updateSave, onSubmit: save, withDetails: true });
@@ -2035,6 +2095,7 @@ function openCookMode(body) {
 // Neue Notiz: ein Fenster mit allen Feldern; Dateien werden mit der Notiz gespeichert (sie braucht dafür eine Nummer).
 // preset: {area_id, resource_id}; ohne Angabe gilt die Area, die im Reiter "Notizen" gerade gewählt ist.
 function openNewNoteDialog(preset = { area_id: noteView.areaId, resource_id: null }) {
+  if (needOnline()) return;
   if (!areas.length && !(FEATURES.resources && resources.length)) { openAreasDialog(); return; }
   const dlg = h("dialog");
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Notiz speichern");
@@ -2669,7 +2730,7 @@ async function runSearch() {
   if (seq !== searchSeq) return; // inzwischen wurde etwas Neues gesucht
   searchPending = false;
   if (error) {
-    toast("Suche fehlgeschlagen: " + error.message, true);
+    toast(isNetworkError(error) ? "Die Suche braucht Internet." : "Suche fehlgeschlagen: " + error.message, true);
     searchResults = [];
   } else {
     searchResults = data;
@@ -3089,6 +3150,13 @@ function renderTabs() {
     count ? h("span", { class: "count" }, String(count)) : null)));
   const cur = nav.find((x) => x[0] === page) ?? nav[0];
   ui.title.replaceChildren(h("span", { class: "page-icon", "aria-hidden": "true" }, cur[1]), cur[2]);
+  if (ui.banner) {
+    ui.banner.hidden = !offline;
+    if (offline) {
+      const when = dataTime ? new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(dataTime)) : "";
+      ui.banner.textContent = `Keine Verbindung. ${when ? "Du siehst den Stand von " + when + ". " : ""}Ändern geht erst wieder mit Internet.`;
+    }
+  }
   ui.dashPage.hidden = isSearching() || page !== "dash";
   ui.tasksPage.hidden = isSearching() || page !== "tasks";
   ui.notesPage.hidden = isSearching() || page !== "notes";
@@ -3127,6 +3195,7 @@ function showApp() {
     resources: buildResourcesPage(),
     search: buildSearch(),
   };
+  ui.banner = h("div", { class: "offline-banner", role: "status", hidden: true });
   ui.fab = h("button", { type: "button", class: "fab", "aria-label": "Neu anlegen", onClick: () => (page === "notes" ? openNewNoteDialog() : openNewTaskDialog()) }, "+");
   ui.dashPage = ui.dash;
   ui.taskKpis = h("div");
@@ -3149,6 +3218,7 @@ function showApp() {
       ui.search.bar,
       ui.tabs),
     h("main", { class: "main" },
+      ui.banner,
       h("header", { class: "page-head" }, ui.title),
       ui.dashPage, ui.tasksPage, ui.notesPage, ui.projectsPage, ui.areasPage, ui.resourcesPage, ui.search.page),
     ui.fab));
@@ -3183,21 +3253,30 @@ function showLogin() {
 }
 
 // ---------- Start ----------
+// Ohne Internet kann die Anmeldung nicht erneuert werden. War vorher jemand angemeldet und gibt es eine Kopie, startet die App im Ansehen-Modus.
+async function canStartOffline(error) {
+  const netIssue = !navigator.onLine || /fetch|network|retry/i.test(`${error?.name ?? ""} ${error?.message ?? ""}`);
+  return netIssue && !!(await idbGet("snapshot"));
+}
+
 async function start() {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
-  const { data } = await sb.auth.getSession();
-  if (data.session) showApp(); else showLogin();
+  const { data, error } = await sb.auth.getSession();
+  if (data.session) showApp();
+  else if (await canStartOffline(error)) showApp();   // ohne Netz lässt sich die Anmeldung nicht erneuern: gespeicherte Kopie zeigen
+  else showLogin();
 
   // Hinweis: Hier keine Supabase-Aufrufe direkt ausführen (Verklemmungsgefahr), daher setTimeout.
   sb.auth.onAuthStateChange((event, session) => {
-    if (event === "SIGNED_OUT") setTimeout(showLogin, 0);
+    if (event === "SIGNED_OUT") { idbDel("snapshot"); setTimeout(showLogin, 0); }
     else if (session && !appMounted) setTimeout(showApp, 0);
   });
 
   // Beim Zurückkehren in die App frisch laden, damit Mac und Handy synchron bleiben.
   document.addEventListener("visibilitychange", () => { if (!document.hidden && appMounted) load(); });
   window.addEventListener("online", () => { if (appMounted) load(); });
+  window.addEventListener("offline", () => { if (appMounted) { offline = true; renderTabs(); } });
 }
 
 start();

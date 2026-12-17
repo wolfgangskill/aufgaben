@@ -682,3 +682,6 @@ dialog.cook::backdrop { background: var(--bg); }
 }
 
 .backup-nudge { margin: 4px 0 0 -10px; color: var(--accent); }
+
+/* ---------- Offline-Hinweis ---------- */
+.offline-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--tag-orange-bg); color: var(--tag-orange); font-size: .92rem; font-weight: 600; }
