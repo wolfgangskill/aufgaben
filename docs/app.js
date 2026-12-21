@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "45";
+const APP_VERSION = "46";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -559,13 +559,40 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
     onInput: () => onChange?.(),
     onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); onSubmit?.(); } },
   });
-  // Details (mehrzeiliger Text) gibt es nur im Bearbeiten-Fenster, damit das schnelle Formular schlank bleibt.
+  // Details (mehrzeiliger Text, formatierbar wie eine Notiz) gibt es nur im großen Fenster, damit das Formular schlank bleibt.
   const details = withDetails ? h("textarea", {
     class: "text-input note-input", rows: 3, maxlength: 5000, placeholder: "Weitere Informationen …", "aria-label": "Details",
     onInput: () => { autosize(details); onChange?.(); },
-    onKeydown: (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit?.(); } },
+    onKeydown: (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit?.(); return; }
+      continueList(e, details);
+    },
   }) : null;
-  if (details) { details.value = init.details ?? ""; requestAnimationFrame(() => autosize(details)); }
+  let detailsGroup = null;
+  if (details) {
+    details.value = init.details ?? "";
+    requestAnimationFrame(() => autosize(details));
+    const toolbar = noteToolbar(details);
+    const preview = h("div", { class: "card preview", hidden: true });
+    const seg = h("div", { class: "seg seg-mini", role: "tablist" });
+    let mode = "write";
+    const paintMode = () => seg.replaceChildren(...[["write", "Schreiben"], ["preview", "Vorschau"]].map(([key, label]) => h("button", {
+      type: "button", role: "tab", class: "seg-btn", "aria-selected": String(mode === key),
+      onClick: () => {
+        mode = key;
+        if (key === "preview") {
+          const txt = details.value.trim();
+          preview.replaceChildren(txt ? renderMarkdown(txt) : h("p", { class: "hint" }, "Noch nichts geschrieben."));
+        }
+        details.hidden = toolbar.hidden = key === "preview";
+        preview.hidden = key !== "preview";
+        if (key === "write") autosize(details);
+        paintMode();
+      },
+    }, label)));
+    paintMode();
+    detailsGroup = fgroup("Details (optional, Strg/⌘ + Enter speichert)", h("div", { class: "details-box" }, seg, toolbar, details, preview));
+  }
   const areaBox = h("div", { class: "chips", role: "group", "aria-label": "Area" });
   const dueBox = h("div", { class: "chips", role: "group", "aria-label": "Fällig" });
   const prioBox = h("div", { class: "chips", role: "group", "aria-label": "Dringlichkeit" });
@@ -649,7 +676,7 @@ function taskFields(init, { onChange, onSubmit, withDetails = false }) {
 
   const el = h("div", { class: "fields" },
     input,
-    details ? fgroup("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
+    detailsGroup,
     props.el);
 
   return {
@@ -797,7 +824,7 @@ function taskRow(task) {
     }, CHECK_SVG()),
     h("button", { type: "button", class: "name", onClick: () => openEditDialog(task) },
       h("span", { class: "title" }, task.title),
-      task.details ? h("span", { class: "excerpt" }, task.details.replace(/\s+/g, " ").slice(0, 160)) : null),
+      task.details ? h("span", { class: "excerpt" }, task.details.split("\n").map(plainLine).filter(Boolean).join(" · ").slice(0, 160)) : null),
     h("div", { class: "cells" },
       h("span", { class: "cell area" }, placeBadge(task)),
       h("span", { class: "cell due" }, task.due_date
