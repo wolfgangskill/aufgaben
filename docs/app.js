@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "42";
+const APP_VERSION = "43";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1034,7 +1034,7 @@ function openEditDialog(task) {
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
-  showDialog(dlg);
+  showDialog(dlg, { full: true });
   updateSave();
 }
 
@@ -1160,9 +1160,12 @@ function openAreasDialog() {
 }
 
 // focusDialog: Fokus auf den Dialog selbst statt auf das erste Textfeld (verhindert, dass am Handy sofort die Tastatur aufgeht).
-function showDialog(dlg, { focusDialog = false } = {}) {
+// full: Vollbild (für geöffnete Aufgaben und Notizen). Dort schließt ein Tipp neben das Blatt nicht, damit keine Eingabe verloren geht.
+function showDialog(dlg, { focusDialog = false, full = false, cls = "" } = {}) {
   document.body.append(dlg);
-  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  if (full) dlg.classList.add("full");
+  if (cls) dlg.classList.add(cls);
+  if (!full) dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener("close", () => dlg.remove());
   if (focusDialog) dlg.tabIndex = -1;
   dlg.showModal();
@@ -1396,7 +1399,8 @@ function continueList(e, ta) {
   ta.dispatchEvent(new Event("input"));
 }
 
-const autosize = (ta, max = 420) => {
+const autosize = (ta, max) => {
+  max ??= ta.closest("dialog.full") ? 100000 : 420; // im Vollbild wächst das Feld mit dem Text
   ta.style.height = "auto";
   ta.style.height = Math.min(ta.scrollHeight + 2, max) + "px";
 };
@@ -1556,7 +1560,7 @@ function openNoteDialog(note) {
     h("div", { class: "row-actions" }, del,
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
-  showDialog(dlg, { focusDialog: true });
+  showDialog(dlg, { focusDialog: true, full: true, cls: "full-note" });
   updateSave();
   autosize(fields.textarea);
 }
