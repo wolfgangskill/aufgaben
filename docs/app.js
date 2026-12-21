@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "44";
+const APP_VERSION = "45";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -467,16 +467,84 @@ async function toggleDone(task) {
 // Eine beschriftete Gruppe in den Formularen.
 const fgroup = (label, box) => h("div", { class: "fg" }, h("span", { class: "label" }, label), box);
 
-// Beim Bearbeiten steht nur die gewählte Area/Ressource da, mit "Ändern" lassen sich alle zeigen.
-function collapsePlace(chips, isOpen, expand) {
-  const chosen = chips.find((c) => c.getAttribute("aria-pressed") === "true");
-  if (isOpen || !chosen) return chips;
-  return [chosen, h("button", { type: "button", class: "chip ghost", onClick: expand }, "Ändern")];
+// Eigenschaften-Zeilen (Aufgabe und Notiz): Jede Zeile zeigt ihren aktuellen Wert, Antippen klappt die Auswahl darunter auf.
+// Es ist immer nur eine Zeile offen. defs: [{ key, icon, label, summary(), panel }]
+function propList(defs, startOpen = null) {
+  let openKey = startOpen;
+  const rows = defs.map((d) => {
+    const val = h("span", { class: "prop-val" });
+    const head = h("button", {
+      type: "button", class: "prop-head", "aria-expanded": "false",
+      onClick: () => { openKey = openKey === d.key ? null : d.key; refresh(); },
+    }, h("span", { class: "prop-ico", "aria-hidden": "true" }, d.icon), h("span", { class: "prop-lab" }, d.label), val,
+      h("span", { class: "prop-chev", "aria-hidden": "true" }, "›"));
+    const panel = h("div", { class: "prop-panel" }, d.panel);
+    return { d, head, val, panel, el: h("div", { class: "prop" }, head, panel) };
+  });
+  function refresh() {
+    for (const r of rows) {
+      const open = openKey === r.d.key;
+      r.val.replaceChildren(...[r.d.summary()].flat().filter((x) => x != null && x !== false));
+      r.el.classList.toggle("open", open);
+      r.head.setAttribute("aria-expanded", String(open));
+      r.panel.hidden = !open;
+    }
+  }
+  refresh();
+  return {
+    el: h("div", { class: "props" }, ...rows.map((r) => r.el)),
+    refresh,
+    close: (key, focusHead = false) => { if (openKey === key) { openKey = null; refresh(); } if (focusHead) rows.find((r) => r.d.key === key)?.head.focus(); },
+  };
+}
+
+// Kleiner Monatskalender (Woche beginnt am Montag). onPick(key, event) bekommt das Datum als "JJJJ-MM-TT".
+function monthCalendar(getValue, onPick) {
+  const box = h("div", { class: "cal" });
+  let month = null;
+  const jump = () => { month = null; };
+  function paint() {
+    const val = getValue();
+    if (!month) { const b = val ? parseISO(val) : startOfToday(); month = new Date(b.getFullYear(), b.getMonth(), 1); }
+    const y = month.getFullYear(), m = month.getMonth();
+    const todayKey = iso(startOfToday());
+    const lead = (month.getDay() + 6) % 7;
+    const days = new Date(y, m + 1, 0).getDate();
+    const cells = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((n) => h("span", { class: "cal-h" }, n));
+    for (let i = 0; i < lead; i++) cells.push(h("span"));
+    for (let d = 1; d <= days; d++) {
+      const date = new Date(y, m, d), key = iso(date);
+      cells.push(h("button", {
+        type: "button", class: "cal-d" + (key === val ? " sel" : "") + (key === todayKey ? " today" : ""), "aria-pressed": String(key === val),
+        "aria-label": new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(date),
+        onClick: (e) => onPick(key, e),
+      }, String(d)));
+    }
+    const step = (n) => () => { month = new Date(y, m + n, 1); paint(); };
+    box.replaceChildren(
+      h("div", { class: "cal-nav" },
+        h("button", { type: "button", class: "btn small ghost", "aria-label": "Voriger Monat", onClick: step(-1) }, "‹"),
+        h("strong", {}, new Intl.DateTimeFormat("de-DE", { month: "long", year: "numeric" }).format(month)),
+        h("button", { type: "button", class: "btn small ghost", "aria-label": "Nächster Monat", onClick: step(1) }, "›")),
+      h("div", { class: "cal-grid" }, ...cells));
+  }
+  paint();
+  return { el: box, paint, jump };
+}
+
+// Wert der Zeile "Fällig": Wochentag und Datum, dahinter wie weit weg das ist.
+function dueSummary(due) {
+  if (!due) return h("span", { class: "muted" }, "Kein Datum");
+  const d = parseISO(due);
+  const diff = Math.round((d - startOfToday()) / 86400000);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  const text = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "long", year: sameYear ? undefined : "numeric" }).format(d);
+  const rel = diff === 0 ? "heute" : diff === 1 ? "morgen" : diff === -1 ? "gestern" : diff > 0 ? `in ${diff} Tagen` : `vor ${-diff} Tagen`;
+  return [text, h("span", { class: diff < 0 ? "late" : "muted" }, "· " + rel)];
 }
 
 // ---------- Eingabefelder für Aufgaben (Formular und Bearbeiten-Dialog) ----------
-function taskFields(init, { onChange, onSubmit, withDetails = false, compact = false }) {
-  let placeOpen = !compact;
+function taskFields(init, { onChange, onSubmit, withDetails = false }) {
   const s = {
     areaId: init.area_id ?? null,
     resourceId: init.resource_id ?? null,
@@ -502,69 +570,87 @@ function taskFields(init, { onChange, onSubmit, withDetails = false, compact = f
   const dueBox = h("div", { class: "chips", role: "group", "aria-label": "Fällig" });
   const prioBox = h("div", { class: "chips", role: "group", "aria-label": "Dringlichkeit" });
   const repBox = h("div", { class: "chips", role: "group", "aria-label": "Wiederholen" });
+  const cal = monthCalendar(() => s.due, (key, e) => {
+    s.due = s.due === key ? null : key;
+    if (!s.due) s.repUnit = null;
+    paint();
+    onChange?.();
+    props.close("due", e.detail === 0);
+  });
 
-  // Wählt etwas aus und regelt den Fokus: Maus am Mac -> zurück ins Textfeld (dann genügt Enter),
-  // Touch -> Tastatur bleibt zu, Tastaturbedienung -> Fokus bleibt auf dem gewählten Button.
-  const choose = (apply, box, index) => (e) => {
+  // Wählt etwas aus. closeKey: Zeile danach zuklappen. Fokus: Maus am Mac -> zurück ins Textfeld (dann genügt Enter),
+  // Touch -> Tastatur bleibt zu, Tastaturbedienung -> Fokus bleibt auf dem gewählten Button bzw. der Zeile.
+  const choose = (apply, box, index, closeKey) => (e) => {
     apply();
     paint();
     onChange?.();
-    if (e.detail === 0) box.children[index]?.focus();
-    else if (window.matchMedia("(pointer: fine)").matches) input.focus();
+    if (closeKey) props.close(closeKey, e.detail === 0);
+    else if (e.detail === 0) box.children[index]?.focus();
+    if (e.detail !== 0 && window.matchMedia("(pointer: fine)").matches) input.focus();
   };
 
   function paint() {
     if (s.areaId && !areas.some((a) => a.id === s.areaId)) s.areaId = null;
     if (s.resourceId && !resourceOf(s.resourceId)) s.resourceId = null;
 
-    const placeChips = [...areas.map((a, i) => h("button", {
+    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; if (compact) placeOpen = false; }, areaBox, i),
+      onClick: choose(() => { s.areaId = a.id; s.resourceId = null; }, areaBox, i, "area"),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; if (compact) placeOpen = false; }, areaBox, areas.length + j),
-    }, "◆ " + r.name))];
-    areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
+      onClick: choose(() => { s.resourceId = r.id; s.areaId = null; }, areaBox, areas.length + j, "area"),
+    }, "◆ " + r.name)));
 
     const opts = dueOptions();
     const quick = opts.map((o, i) => h("button", {
       type: "button", class: "chip", "aria-pressed": String(s.due === o.value),
-      onClick: choose(() => { s.due = s.due === o.value ? null : o.value; if (!s.due) s.repUnit = null; }, dueBox, i),
+      onClick: choose(() => { s.due = s.due === o.value ? null : o.value; if (!s.due) s.repUnit = null; cal.jump(); }, dueBox, i, "due"),
     }, o.label));
-    const custom = s.due && !opts.some((o) => o.value === s.due);
-    const dateInput = h("input", {
-      type: "date", value: s.due ?? "", "aria-label": "Datum wählen",
-      onChange: (e) => { s.due = e.target.value || null; if (!s.due) s.repUnit = null; paint(); onChange?.(); },
-    });
-    quick.push(h("label", { class: "chip", "aria-pressed": String(!!custom) },
-      custom ? dueLabel(s.due) : "Datum wählen …", dateInput));
+    if (s.due) quick.push(h("button", {
+      type: "button", class: "chip ghost",
+      onClick: choose(() => { s.due = null; s.repUnit = null; }, dueBox, quick.length, "due"),
+    }, "Kein Datum"));
     dueBox.replaceChildren(...quick);
+    cal.paint();
 
     prioBox.replaceChildren(...PRIORITIES.map((p, i) => h("button", {
       type: "button", class: "chip prio-" + p.value, "aria-pressed": String(s.priority === p.value),
-      onClick: choose(() => { s.priority = p.value; }, prioBox, i),
+      onClick: choose(() => { s.priority = p.value; }, prioBox, i, "prio"),
     }, p.label)));
     repBox.replaceChildren(
       h("button", { type: "button", class: "chip", "aria-pressed": String(!s.repUnit),
-        onClick: choose(() => { s.repUnit = null; }, repBox, 0) }, "Nie"),
+        onClick: choose(() => { s.repUnit = null; }, repBox, 0, "rep") }, "Nie"),
       ...REPEAT_UNITS.map((u, i) => h("button", { type: "button", class: "chip", "aria-pressed": String(s.repUnit === u.key),
-        onClick: choose(() => { s.repUnit = u.key; if (!s.due) s.due = iso(startOfToday()); }, repBox, i + 1) }, u.label)));
+        onClick: choose(() => { s.repUnit = u.key; if (!s.due) { s.due = iso(startOfToday()); cal.jump(); } }, repBox, i + 1) }, u.label)));
     if (s.repUnit) {
       const u = REPEAT_UNITS.find((x) => x.key === s.repUnit);
       const num = h("input", { type: "number", min: 1, max: 99, value: String(s.repEvery), class: "rep-num", "aria-label": "Wie oft",
-        onInput: (e) => { const n = Math.round(Number(e.target.value)); s.repEvery = n >= 1 && n <= 99 ? n : 1; onChange?.(); } });
+        onInput: (e) => { const n = Math.round(Number(e.target.value)); s.repEvery = n >= 1 && n <= 99 ? n : 1; onChange?.(); props?.refresh(); } });
       repBox.append(h("span", { class: "rep-every" }, "alle ", num, " ", u.every));
     }
+    props?.refresh();
   }
+
+  const placeOf = () => (s.resourceId ? resourceOf(s.resourceId) : areas.find((a) => a.id === s.areaId));
+  const props = propList([
+    { key: "area", icon: "◎", label: "Area", panel: areaBox,
+      summary: () => {
+        const p = placeOf();
+        return p ? h("span", { class: "chip" + (s.resourceId ? " ac ac-r" : areaColor(s.areaId)), "aria-pressed": "true" }, (s.resourceId ? "◆ " : "") + p.name)
+          : h("span", { class: "muted" }, "Auswählen (Pflicht)");
+      } },
+    { key: "due", icon: "📅", label: "Fällig", panel: [dueBox, cal.el], summary: () => dueSummary(s.due) },
+    { key: "rep", icon: "🔁", label: "Wiederholen", panel: repBox,
+      summary: () => (s.repUnit ? repeatLabel({ repeat_unit: s.repUnit, repeat_every: s.repEvery }) : h("span", { class: "muted" }, "Nie")) },
+    { key: "prio", icon: "⚑", label: "Dringlichkeit", panel: prioBox,
+      summary: () => (s.priority > 0 ? h("span", { class: "badge prio-" + s.priority }, PRIORITIES.find((p) => p.value === s.priority).label) : h("span", { class: "muted" }, "Normal")) },
+  ], init.area_id || init.resource_id ? null : "area"); // Ohne gewählte Area startet die Area-Zeile offen
   paint();
 
-  // Jede Auswahl ist eine Gruppe; im breiten Formular stehen die Gruppen nebeneinander.
-  const group = fgroup;
   const el = h("div", { class: "fields" },
     input,
-    details ? group("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
-    h("div", { class: "fgrid" },
-      group(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox), group("Fällig", dueBox), group("Wiederholen", repBox), group("Dringlichkeit", prioBox)));
+    details ? fgroup("Details (optional, Strg/⌘ + Enter speichert)", details) : null,
+    props.el);
 
   return {
     el, input, repaint: paint,
@@ -767,7 +853,7 @@ function linkSection(label, { getItems, addLabel, pick, remove, open }) {
   const box = h("div", { class: "links" });
   function paint() {
     box.replaceChildren(
-      h("span", { class: "label" }, label),
+      h("span", { class: "label" }, "🔗 " + label),
       ...getItems().map((it) => h("div", { class: "link-row" },
         h("button", { type: "button", class: "link-open", onClick: () => open(it.id) },
           h("span", { class: "title" }, it.title), it.sub ? h("span", { class: "hint" }, it.sub) : null),
@@ -979,7 +1065,7 @@ function attachmentSection(noteId) {
 // ---------- Dialog: Aufgabe bearbeiten ----------
 function openEditDialog(task) {
   const dlg = h("dialog");
-  const fields = taskFields(task, { onChange: updateSave, onSubmit: save, withDetails: true, compact: true });
+  const fields = taskFields(task, { onChange: updateSave, onSubmit: save, withDetails: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
   function updateSave() { saveBtn.disabled = !fields.isValid(); }
 
@@ -1420,8 +1506,7 @@ function noteToolbar(ta) {
 }
 
 // Eingabefelder für eine Notiz: Werkzeugleiste, Textfeld, Area (Pflicht)
-function noteFields(init, { onChange, onSubmit, rows = 4, compact = false }) {
-  let placeOpen = !compact;
+function noteFields(init, { onChange, onSubmit, rows = 4 }) {
   const s = { areaId: init.area_id ?? null, resourceId: init.resource_id ?? null };
   const ta = h("textarea", {
     class: "text-input note-input", rows, placeholder: "Notiz …", maxlength: 20000, "aria-label": "Notiztext",
@@ -1442,25 +1527,32 @@ function noteFields(init, { onChange, onSubmit, rows = 4, compact = false }) {
       apply();
       paint();
       onChange?.();
-      if (e.detail === 0) areaBox.children[i]?.focus();
-      else if (window.matchMedia("(pointer: fine)").matches) ta.focus();
+      props.close("area", e.detail === 0);
+      if (e.detail !== 0 && window.matchMedia("(pointer: fine)").matches) ta.focus();
     };
-    const placeChips = [...areas.map((a, i) => h("button", {
+    areaBox.replaceChildren(...areas.map((a, i) => h("button", {
       type: "button", class: "chip" + areaColor(a.id), "aria-pressed": String(s.areaId === a.id),
-      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; if (compact) placeOpen = false; }, i),
+      onClick: pick(() => { s.areaId = a.id; s.resourceId = null; }, i),
     }, a.name)), ...pickableResources(s.resourceId).map((r, j) => h("button", {
       type: "button", class: "chip ac ac-r", "aria-pressed": String(s.resourceId === r.id),
-      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; if (compact) placeOpen = false; }, areas.length + j),
-    }, "◆ " + r.name))];
-    areaBox.replaceChildren(...collapsePlace(placeChips, placeOpen, () => { placeOpen = true; paint(); }));
+      onClick: pick(() => { s.resourceId = r.id; s.areaId = null; }, areas.length + j),
+    }, "◆ " + r.name)));
+    props?.refresh();
   }
+  const placeOf = () => (s.resourceId ? resourceOf(s.resourceId) : areas.find((a) => a.id === s.areaId));
+  const props = propList([
+    { key: "area", icon: "◎", label: "Area", panel: areaBox,
+      summary: () => {
+        const p = placeOf();
+        return p ? h("span", { class: "chip" + (s.resourceId ? " ac ac-r" : areaColor(s.areaId)), "aria-pressed": "true" }, (s.resourceId ? "◆ " : "") + p.name)
+          : h("span", { class: "muted" }, "Auswählen (Pflicht)");
+      } },
+  ], init.area_id || init.resource_id ? null : "area");
   paint();
   requestAnimationFrame(() => autosize(ta));
 
   return {
-    el: h("div", { class: "fields" }, toolbar, ta,
-      h("div", { class: "fgrid" },
-        fgroup(FEATURES.resources ? "Area oder Ressource (Pflicht)" : "Area (Pflicht)", areaBox))),
+    el: h("div", { class: "fields" }, toolbar, ta, props.el),
     toolbar, textarea: ta, repaint: paint,
     isValid: () => ta.value.trim() !== "" && !!(s.areaId || s.resourceId),
     values: () => ({ body: ta.value.trim(), area_id: s.areaId, resource_id: s.resourceId }),
@@ -1491,7 +1583,7 @@ function noteRow(note) {
 
 function openNoteDialog(note) {
   const dlg = h("dialog");
-  const fields = noteFields(note, { onChange: updateSave, onSubmit: save, rows: 10, compact: true });
+  const fields = noteFields(note, { onChange: updateSave, onSubmit: save, rows: 10 });
   const preview = h("div", { class: "card preview", hidden: true });
   const saveBtn = h("button", { type: "submit", class: "btn primary" }, "Speichern");
   let mode = "write";

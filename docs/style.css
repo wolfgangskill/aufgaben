@@ -712,5 +712,31 @@ dialog.full > .sheet { max-width: 820px; min-height: 100%; margin: 0 auto; paddi
 dialog.full > .sheet > .fields { flex: 0 0 auto; }
 /* Knopfleiste bleibt unten am Rand, auch bei langen Notizen */
 dialog.full .row-actions { position: sticky; bottom: 0; margin-top: auto; padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--border); z-index: 2; }
-dialog.full .fields textarea { min-height: 28dvh; }
+dialog.full .fields textarea { min-height: 14dvh; }
 dialog.full.full-note .fields textarea { min-height: 45dvh; }
+
+/* ---------- Eigenschaften-Zeilen (Aufgabe, Notiz) ---------- */
+.props { display: flex; flex-direction: column; margin-top: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.prop + .prop { border-top: 1px solid var(--border); }
+.prop-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 6px 14px; background: transparent; border: 0; text-align: left; font: inherit; color: var(--text); cursor: pointer; }
+.prop-head:hover { background: var(--hover); }
+.prop-ico { flex: none; width: 22px; text-align: center; color: var(--muted); }
+.prop-lab { flex: none; width: 112px; color: var(--muted); font-size: .92rem; }
+.prop-val { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 600; }
+.prop-val .muted { color: var(--muted); font-weight: 400; }
+.prop-val .late { color: var(--danger); font-weight: 600; }
+.prop-val .chip { min-height: 28px; padding: 0 10px; font-size: .88rem; pointer-events: none; }
+.prop-chev { flex: none; color: var(--muted); font-size: 1.4rem; line-height: 1; transition: transform .15s; }
+.prop.open .prop-chev { transform: rotate(90deg); }
+.prop.open > .prop-head { background: var(--hover); }
+.prop-panel { padding: 8px 14px 14px 46px; }
+.prop-panel[hidden] { display: none; }
+@media (max-width: 480px) { .prop-panel { padding-left: 14px; } .prop-lab { width: 96px; } }
+.cal { margin-top: 10px; max-width: 340px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.cal-nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.cal-h { padding: 4px 0; font-size: .75rem; color: var(--muted); }
+.cal-d { min-height: 40px; border: 0; border-radius: 8px; background: transparent; font: inherit; color: var(--text); cursor: pointer; }
+.cal-d:hover { background: var(--hover); }
+.cal-d.today { box-shadow: inset 0 0 0 1px var(--accent); }
+.cal-d.sel { background: var(--primary); color: var(--primary-text); font-weight: 600; }
