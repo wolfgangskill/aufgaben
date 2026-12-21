@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "46";
+const APP_VERSION = "47";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1710,8 +1710,8 @@ async function disablePush() {
   await sb.from("push_subscriptions").delete().eq("endpoint", sub.endpoint);
   await sub.unsubscribe();
 }
-async function sendTestPush() {
-  const { data, error } = await sb.functions.invoke("daily-digest", { body: { test: true } });
+async function sendTestPush(mode) {
+  const { data, error } = await sb.functions.invoke("daily-digest", { body: { test: true, mode } });
   if (error) throw error;
   return data;
 }
@@ -1731,11 +1731,12 @@ function openPushDialog() {
     }
     const sub = await currentPushSub();
     const on = !!sub && Notification.permission === "granted";
-    status.textContent = on ? "Eingeschaltet: Jeden Morgen um 07:30 Uhr kommt eine Übersicht." : "Ausgeschaltet.";
-    note.textContent = "Du bekommst die Aufgaben, die heute fällig oder überfällig sind. Ist nichts fällig, kommt keine Mitteilung.";
+    status.textContent = on ? "Eingeschaltet: Morgens um 07:30 Uhr kommt eine Übersicht, nachmittags um 16, 18 und 20 Uhr eine Erinnerung." : "Ausgeschaltet.";
+    note.textContent = "Morgens: die Aufgaben, die heute fällig oder überfällig sind. Nachmittags: nur Aufgaben, die überfällig oder „Dringend“ sind. Ist nichts davon offen, kommt keine Mitteilung.";
     if (on) {
       actions.append(
         h("button", { type: "button", class: "btn primary", onClick: () => run(async () => { const r = await sendTestPush(); toast(r.sent ? "Testmitteilung ist unterwegs" : "Keine Mitteilung verschickt (kein Gerät gefunden)"); }) }, "Testmitteilung senden"),
+        h("button", { type: "button", class: "btn", onClick: () => run(async () => { const r = await sendTestPush("reminder"); toast(r.sent ? "Test-Erinnerung ist unterwegs" : "Keine Mitteilung verschickt (kein Gerät gefunden)"); }) }, "Test-Erinnerung (nachmittags)"),
         h("button", { type: "button", class: "btn", onClick: () => run(async () => { await disablePush(); toast("Mitteilungen ausgeschaltet"); }) }, "Ausschalten"));
     } else {
       actions.append(h("button", { type: "button", class: "btn primary", onClick: () => run(async () => { await enablePush(); toast("Mitteilungen eingeschaltet"); }) }, "Mitteilungen einschalten"));

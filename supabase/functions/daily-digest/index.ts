@@ -7,6 +7,10 @@
 //   freigegeben und der nächste Aufruf versucht es erneut.
 //   Inhalt: offene Aufgaben, die heute fällig oder überfällig sind. Ist nichts fällig, kommt nichts.
 //
+//   Zweiter Zweck (mode "reminder"): Nachmittags-Erinnerung. Ein stündlicher Aufruf (pg_cron, siehe 16_reminders.sql) schickt um
+//   16:00, 18:00 und 20:00 Uhr deutscher Zeit alle offenen Aufgaben, die überfällig oder "Dringend" sind. Ist nichts davon
+//   offen, kommt nichts. Kein Eintrag in push_log: jede volle Stunde gibt es nur einen Aufruf.
+//
 //   POST { test: true } mit der Anmeldung der App (Authorization: Bearer <Sitzung>): schickt sofort eine
 //   Testmitteilung an die Geräte dieser Person, ohne Uhrzeit-Prüfung.
 //
@@ -54,12 +58,16 @@ Deno.serve(async (req) => {
 
   let onlyUser: string | null = null;
   const test = body?.test === true;
+  const reminder = body?.mode === "reminder";
+  if (reminder && !test && (![16, 18, 20].includes(hour) || minute >= 20)) {
+    return json({ ok: true, skipped: "Keine Erinnerungszeit (16, 18, 20 Uhr)", hour, minute });
+  }
   if (test) {
     const token = (req.headers.get("authorization") ?? "").replace(/^Bearer /i, "");
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data.user) return json({ error: "Nicht erlaubt" }, 401);
     onlyUser = data.user.id;
-  } else if (minutes < 7 * 60 + 30 || minutes >= 9 * 60 + 30) {
+  } else if (!reminder && (minutes < 7 * 60 + 30 || minutes >= 9 * 60 + 30)) {
     return json({ ok: true, skipped: "Außerhalb 07:30 bis 09:30", hour, minute });
   }
 
@@ -73,6 +81,35 @@ Deno.serve(async (req) => {
   const result = { users: 0, sent: 0, removed: 0, nothing_due: 0, already: 0, failed: 0, retry: 0 };
   const errors: string[] = [];
   for (const [userId, devices] of byUser) {
+    if (reminder) {
+      // Nur überfällige oder dringende offene Aufgaben (Dringend = Stufe 2), dringende zuerst.
+      const { data: items, error: re } = await supabase.from("tasks").select("title, due_date, priority")
+        .eq("user_id", userId).eq("status", "open").or(`due_date.lt.${today},priority.eq.2`)
+        .order("priority", { ascending: false }).order("due_date", { ascending: true, nullsFirst: false }).limit(200);
+      if (re) { result.failed++; continue; }
+      const urgent = (items ?? []).filter((t) => t.priority === 2).map((t) => t.title as string);
+      const lateOnly = (items ?? []).filter((t) => t.priority !== 2).map((t) => t.title as string);
+      if (!urgent.length && !lateOnly.length && !test) { result.nothing_due++; continue; }
+      result.users++;
+      const n = urgent.length + lateOnly.length;
+      const parts: string[] = [];
+      if (urgent.length) parts.push(`Dringend (${urgent.length}): ${list(urgent, 4)}`);
+      if (lateOnly.length) parts.push(`Überfällig (${lateOnly.length}): ${list(lateOnly, urgent.length ? 2 : 4)}`);
+      const title = (test ? "Test: " : "") + (n ? `${n} ${n === 1 ? "Aufgabe braucht" : "Aufgaben brauchen"} dich` : "Nichts überfällig oder dringend");
+      const text = parts.join("\n") || "Es klappt. Gerade ist nichts überfällig oder dringend.";
+      const payload = JSON.stringify({ title, body: text, url: "./", tag: "reminder" });
+      for (const d of devices ?? []) {
+        try {
+          await webpush.sendNotification({ endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } }, payload, { TTL: 2 * 3600 });
+          result.sent++;
+        } catch (e) {
+          const code = (e as { statusCode?: number }).statusCode;
+          if (code === 404 || code === 410) { await supabase.from("push_subscriptions").delete().eq("id", d.id); result.removed++; }
+          else { result.failed++; if (errors.length < 3) errors.push(`${code ?? "?"}: ${String((e as Error).message).slice(0, 120)}`); }
+        }
+      }
+      continue;
+    }
     const { data: tasks, error: te } = await supabase.from("tasks").select("title, due_date, priority")
       .eq("user_id", userId).eq("status", "open").lte("due_date", today).order("due_date").order("priority", { ascending: false }).limit(200);
     if (te) { result.failed++; continue; }
