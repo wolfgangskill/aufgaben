@@ -6,7 +6,7 @@
 // ============================================================
 
 // Bei jeder Veröffentlichung erhöhen, zusammen mit CACHE in sw.js. Wird neben dem App-Namen angezeigt.
-const APP_VERSION = "43";
+const APP_VERSION = "44";
 
 const sb = window.supabase.createClient(window.APP_CONFIG.url, window.APP_CONFIG.key);
 
@@ -1067,7 +1067,7 @@ function openNewTaskDialog() {
     h("div", { class: "row-actions" }, h("span"),
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
-  showDialog(dlg);
+  showDialog(dlg, { full: true });
   updateSave();
   fields.input.focus();
 }
@@ -1905,7 +1905,7 @@ function openNewNoteDialog(preset = { area_id: noteView.areaId, resource_id: nul
     h("div", { class: "row-actions" }, h("span", { class: "hint" }, "Strg/⌘ + Enter speichert"),
       h("div", { class: "right" },
         h("button", { type: "button", class: "btn", onClick: () => dlg.close() }, "Abbrechen"), saveBtn))));
-  showDialog(dlg);
+  showDialog(dlg, { full: true, cls: "full-note" });
   updateSave();
   fields.textarea.focus();
 }
